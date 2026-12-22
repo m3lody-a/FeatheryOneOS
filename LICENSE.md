@@ -1,4 +1,4 @@
-Required Notice: Copyright (c) 2026 holid4y (https://github.com/holid4y/FeatheryOneOS)
+Required Notice: Copyright (c) 2026 m3lody_a (https://github.com/m3lody-a/FeatheryOneOS)
 
 This license covers the FeatheryOne code in this repository. Files that come from other projects keep their own licenses, listed in THIRD_PARTY_NOTICES.md.
 

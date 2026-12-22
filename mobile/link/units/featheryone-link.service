@@ -1,6 +1,6 @@
 [Unit]
 Description=FeatheryOne Link (PC service for the phone app)
-Documentation=https://github.com/holid4y/FeatheryOneOS/wiki/Link-service-on-the-PC
+Documentation=https://github.com/m3lody-a/FeatheryOneOS/wiki/Link-service-on-the-PC
 Requires=featheryone-link.socket
 After=featheryone-link.socket
 

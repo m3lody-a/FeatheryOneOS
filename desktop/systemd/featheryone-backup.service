@@ -1,6 +1,6 @@
 [Unit]
 Description=FeatheryOne: mirror and external backup (disk and server) when due
-Documentation=https://github.com/holid4y/FeatheryOneOS/wiki/Snapshots-and-backups
+Documentation=https://github.com/m3lody-a/FeatheryOneOS/wiki/Snapshots-and-backups
 After=graphical-session.target network-online.target
 
 [Service]

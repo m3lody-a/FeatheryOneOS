@@ -18,13 +18,13 @@ It was made for my own machine. You can use it, but expect to adapt things.
 ## Quick start
 
 ```bash
-git clone https://github.com/holid4y/FeatheryOneOS.git
+git clone https://github.com/m3lody-a/FeatheryOneOS.git
 cd FeatheryOneOS
 ./install.sh
 ```
 
 Everything else (requirements, configuration, the Android app, recovery) is in the
-[wiki](https://github.com/holid4y/FeatheryOneOS/wiki).
+[wiki](https://github.com/m3lody-a/FeatheryOneOS/wiki).
 
 ## License
 

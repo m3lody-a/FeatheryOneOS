@@ -1,6 +1,6 @@
 [Unit]
 Description=FeatheryOne: integrate the Colours page into Nexus after a Caelestia update (once)
-Documentation=https://github.com/holid4y/FeatheryOneOS/wiki/Wallpaper-colours
+Documentation=https://github.com/m3lody-a/FeatheryOneOS/wiki/Wallpaper-colours
 After=hyprland-session.target desktop-auto-update-verify.service
 ConditionPathExists=!%h/.config/quickshell/caelestia/modules/nexus/pages/feathery/FeatheryColours.qml
 
