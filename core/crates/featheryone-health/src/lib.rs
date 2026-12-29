@@ -1,7 +1,6 @@
 //! The PC health check, the legacy `pc-health` script brought into the core: the same checks
 //! with the same texts and thresholds, the repairs through the usual channels (systemd D-Bus,
-//! the root service socket, the Hyprland socket) and the report that humans and the mobile app
-//! read.
+//! the root service socket, the Hyprland socket) and the written report.
 
 pub mod btrfs;
 pub mod compare;
@@ -58,7 +57,7 @@ impl Level {
     }
 }
 
-/// A problem found: level, text, how to fix it and the kind (the `kind` the mobile app uses to
+/// A problem found: level, text, how to fix it and the problem category (`kind`, used to
 /// avoid repeating disk warnings).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Problem {

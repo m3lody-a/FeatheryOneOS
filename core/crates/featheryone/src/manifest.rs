@@ -49,8 +49,6 @@ pub struct Manifest {
     pub dual_boot: DualBoot,
     #[serde(default)]
     pub stream: Stream,
-    #[serde(default)]
-    pub panel: Panel,
 }
 
 /// Notifications: the app name shown in notifications and the unit whose active state means
@@ -191,117 +189,6 @@ impl Default for Stream {
             ]),
         }
     }
-}
-
-/// The tablet panel: the loopback HTTP server that the tablet app queries over USB. Validated
-/// on load: an invalid port, package or limit rejects the manifest with the section line.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawPanel")]
-pub struct Panel {
-    pub enabled: bool,
-    /// Port on 127.0.0.1, the same on the PC and tablet sides (`adb reverse` mirrors both).
-    pub port: u16,
-    /// The Android package of the panel app; a device without it is ignored.
-    pub package: String,
-    /// Requests per second, per token.
-    pub rate_limit: u32,
-    /// Also on the local network (private and link-local IPs only, always with a token): the
-    /// tablet talks to the PC over Wi-Fi and the cable is kept for pairing and debugging. Off,
-    /// loopback only (adb reverse).
-    pub lan: bool,
-}
-
-impl Panel {
-    pub const DEFAULT_PORT: u16 = 47810;
-    pub const DEFAULT_PACKAGE: &'static str = "one.feathery.panel";
-    pub const DEFAULT_RATE_LIMIT: u32 = 30;
-    pub const MAX_RATE_LIMIT: u32 = 1000;
-}
-
-impl Default for Panel {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            port: Self::DEFAULT_PORT,
-            package: Self::DEFAULT_PACKAGE.into(),
-            rate_limit: Self::DEFAULT_RATE_LIMIT,
-            lan: true,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, default)]
-struct RawPanel {
-    enabled: bool,
-    port: u16,
-    package: String,
-    rate_limit: u32,
-    lan: bool,
-}
-
-impl Default for RawPanel {
-    fn default() -> Self {
-        let panel = Panel::default();
-        Self {
-            enabled: panel.enabled,
-            port: panel.port,
-            package: panel.package,
-            rate_limit: panel.rate_limit,
-            lan: panel.lan,
-        }
-    }
-}
-
-impl TryFrom<RawPanel> for Panel {
-    type Error = String;
-
-    fn try_from(raw: RawPanel) -> Result<Self, String> {
-        // Low ports need privileges and 0 means "any": neither works for the reverse.
-        if raw.port < 1024 {
-            return Err(format!(
-                "panel: port {} is outside the range 1024 to 65535",
-                raw.port
-            ));
-        }
-        if !android_package(&raw.package) {
-            return Err(format!(
-                "panel: \"{}\" is not an Android package name (use dot-separated parts, like one.feathery.panel)",
-                raw.package
-            ));
-        }
-        if raw.rate_limit == 0 || raw.rate_limit > Panel::MAX_RATE_LIMIT {
-            return Err(format!(
-                "panel: rate_limit {} is outside the range 1 to {}",
-                raw.rate_limit,
-                Panel::MAX_RATE_LIMIT
-            ));
-        }
-        Ok(Self {
-            enabled: raw.enabled,
-            port: raw.port,
-            package: raw.package,
-            rate_limit: raw.rate_limit,
-            lan: raw.lan,
-        })
-    }
-}
-
-/// Android package name: at least two dot-separated parts, each starting with a letter and
-/// containing only letters, digits and `_`. The name goes into `adb shell` commands, so nothing
-/// else gets through.
-fn android_package(name: &str) -> bool {
-    let mut parts = 0;
-    for part in name.split('.') {
-        let mut chars = part.chars();
-        let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !valid {
-            return false;
-        }
-        parts += 1;
-    }
-    parts >= 2
 }
 
 /// The Linux and Windows switch: the paths of the contract with the Windows side and the

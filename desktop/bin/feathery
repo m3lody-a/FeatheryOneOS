@@ -78,9 +78,9 @@ SNAPSHOT_TOOL = "/usr/local/bin/featheryone-snapshot"
 LOCK = STATE / "backup.lock"          # one backup at a time (timer vs. manual command)
 BUILD_TOOL = HOME / "src/hyprland-build/build.py"
 
-# Always kept out of the mirror (junk, local backups, signing keys, packaged binaries).
+# Always kept out of the mirror (junk, local backups, caches).
 GLOBAL_EXCLUDES = ("*.bak-*", "*.bak", "*.save", "*.save.*", "*~", "*.tmp", "*/__pycache__/*",
-                   "*.pyc", "*/.git/*", "*.keystore", "*.jks", "*.apk")
+                   "*.pyc", "*/.git/*")
 
 SECRET_RULES = [
     ("private key", re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -944,8 +944,8 @@ SCHEMA = {
         "help": "accent colour (#rrggbb) used when palette.mode = custom.",
     },
     "appearance.terminalIcon": {
-        "type": "enum", "values": ["holi", "padrao"], "default": "holi",
-        "help": "terminal (kitty) icon in the bar: holi = FeatheryOne's own drawing, painted with the palette; "
+        "type": "enum", "values": ["feathery", "padrao"], "default": "feathery",
+        "help": "terminal (kitty) icon in the bar: feathery = FeatheryOne's own drawing, painted with the palette; "
                 "padrao = Caelestia's terminal symbol. The shell switches instantly.",
     },
     "appearance.glass": {
@@ -956,7 +956,7 @@ SCHEMA = {
     },
     "backup.serverOptional": {
         "type": "bool", "default": False,
-        "help": "true: the server is a fallback destination. Failing on it does not raise a warning (not even in the phone app); "
+        "help": "true: the server is a fallback destination. Failing on it does not raise a warning; "
                 "the disk backup stays monitored.",
     },
 }
@@ -1184,7 +1184,7 @@ def palette_cmd(args: list[str]) -> int:
 # ---------------------------------------------------------------- status
 
 def status_json(parts: set[str]) -> int:
-    """Stable contract for other programs (the phone app): schema 1, no sudo and no network.
+    """Stable machine-readable status output: schema 1, no sudo and no network.
     Snapshots come from the file that featheryone-snapshot-status.service writes as root."""
     out: dict = {"schema": 1, "time": now_iso(), "warnings": []}
     if "backup" in parts:

@@ -1,0 +1,9 @@
+[Unit]
+Description=FeatheryOne: export Btrfs snapshot list for feathery status
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/featheryone-snapshot export-status
+NoNewPrivileges=yes
+PrivateNetwork=yes
+TimeoutStartSec=120

@@ -8,7 +8,6 @@ members = [
     "crates/featheryone-integrity",
     "crates/featheryone-dualboot",
     "crates/featheryone-stream",
-    "crates/featheryone-panel",
     "crates/featheryd",
 ]
 

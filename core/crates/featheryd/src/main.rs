@@ -22,8 +22,6 @@ mod launch_watch;
 mod monitor_layout;
 mod notify_service;
 mod notify_watch;
-mod panel;
-mod panel_admin;
 mod root_shadow;
 mod session_game;
 mod session_tools;
@@ -152,8 +150,6 @@ pub struct Core {
     /// The stream audio bus thread, while `[stream] enabled`.
     pub stream: Option<featheryone_stream::graph::Handle>,
     pub stream_choices: std::collections::BTreeMap<String, featheryone::stream::Choice>,
-    /// The tablet panel; only exists in active mode, with `[panel] enabled` and the port open.
-    pub panel: Option<panel::Panel>,
 }
 
 impl Core {
@@ -183,18 +179,10 @@ impl Core {
             health_notice: None,
             stream: None,
             stream_choices: Default::default(),
-            panel: None,
         };
         core.stream_choices = stream_audio::load_choices(&core);
         core.reload();
         core
-    }
-
-    /// The game state (the replay unit) changed: the tablet panel sees the same value.
-    pub fn sync_panel_replay(&self) {
-        if let Some(panel) = &self.panel {
-            panel.set_replay(self.game);
-        }
     }
 
     /// A valid new version replaces the current one; an invalid one is refused and the current
@@ -208,14 +196,6 @@ impl Core {
                         "core",
                         "manifest.game-unit-changed",
                         "the game unit changed in the manifest; takes effect after restarting featheryd",
-                    );
-                }
-                if self.loaded && manifest.panel != self.manifest.panel {
-                    log(
-                        Priority::Warning,
-                        "core",
-                        "manifest.panel-changed",
-                        "the [panel] section changed in the manifest; takes effect after restarting featheryd",
                     );
                 }
                 self.manifest = manifest;
@@ -377,13 +357,6 @@ async fn run(options: Options) -> Result<(), DaemonError> {
             &format!("no session D-Bus ({e}): no notifications and no game state"),
         ),
     }
-    if !options.shadow {
-        let panel = panel::start(&core, &options.state).await;
-        if panel.is_some() {
-            panel::watch_files(&mut watch);
-        }
-        core.borrow_mut().panel = panel;
-    }
     // Hyprland events feed the launcher shadow and the game decision, in both modes, over a
     // single connection.
     let signature = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").filter(|v| !v.is_empty());
@@ -435,16 +408,6 @@ async fn run(options: Options) -> Result<(), DaemonError> {
                     }
                 }
                 Ok(Watched::NotifyQueue) => notify_watch::queue_changed(&core),
-                Ok(Watched::PanelPalette) => {
-                    if let Some(panel) = core.borrow().panel.clone() {
-                        panel.palette_changed();
-                    }
-                }
-                Ok(Watched::PanelSoundboard) => {
-                    if let Some(panel) = core.borrow().panel.clone() {
-                        tokio::task::spawn_local(panel::refresh_soundboard(panel));
-                    }
-                }
                 Ok(Watched::StatusSource) => {
                     status_due = Some(Box::pin(sleep(STATUS_SETTLE)));
                 }
@@ -520,12 +483,11 @@ async fn run(options: Options) -> Result<(), DaemonError> {
             _ = int.recv() => break Ok(()),
         }
     };
-    // Tear down the PipeWire bus, panel and D-Bus connection explicitly before dropping local
+    // Tear down the PipeWire bus and D-Bus connection explicitly before dropping local
     // tasks (which hold `Rc<RefCell<Core>>` clones and would otherwise delay `Drop`).
     {
         let mut c = core.borrow_mut();
         c.stream = None;
-        c.panel = None;
         c.bus = None;
     }
     let _ = fs::remove_file(&options.socket);

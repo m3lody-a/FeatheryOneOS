@@ -1,0 +1,153 @@
+"""Unit tests for the FeatheryOneOS installer wizard."""
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from installer.catalog import (
+    SetupConfig,
+    build_fsr_env_content,
+    build_fsr_wrapper_script,
+    needs_rpmfusion,
+    resolve_dnf_packages,
+)
+from installer.detect import (
+    MonitorInfo,
+    SystemProfile,
+    parse_cpuinfo,
+    parse_edid_name,
+    parse_hyprctl_monitors,
+    parse_lspci_gpus,
+    parse_os_release,
+)
+from installer.executor import _update_dualboot_toml, build_plan, execute_plan
+from installer.i18n import STRINGS, Translator
+
+
+class InstallerTests(unittest.TestCase):
+    def test_i18n_parity_and_style(self) -> None:
+        en_keys = set(STRINGS["en"].keys())
+        pt_keys = set(STRINGS["pt_BR"].keys())
+        self.assertEqual(en_keys, pt_keys, f"Mismatched keys: {en_keys ^ pt_keys}")
+        for lang, table in STRINGS.items():
+            for key, text in table.items():
+                self.assertTrue(text.strip(), f"Empty translation for {lang}.{key}")
+                self.assertNotIn("\u2014", text, f"Em-dash found in {lang}.{key}")
+
+    def test_translator_toggle(self) -> None:
+        tr = Translator("en")
+        self.assertEqual(tr.lang, "en")
+        self.assertEqual(tr.t("lang_toggle_btn"), "PT-BR")
+        tr.toggle()
+        self.assertEqual(tr.lang, "pt_BR")
+        self.assertEqual(tr.t("lang_toggle_btn"), "EN")
+        tr.toggle()
+        self.assertEqual(tr.lang, "en")
+
+    def test_parse_os_release_nobara_vs_fedora_vs_other(self) -> None:
+        nobara = 'NAME="Nobara Linux"\nID=nobara\nID_LIKE="fedora"\nVERSION_ID=44\n'
+        self.assertEqual(parse_os_release(nobara)[0], "nobara")
+
+        fedora = 'NAME="Fedora Linux"\nID=fedora\nVERSION_ID=44\n'
+        self.assertEqual(parse_os_release(fedora)[0], "fedora")
+
+        arch = 'NAME="Arch Linux"\nID=arch\n'
+        self.assertEqual(parse_os_release(arch)[0], "other")
+
+    def test_parse_cpu_and_gpus(self) -> None:
+        cpu_txt = "vendor_id\t: AuthenticAMD\nmodel name\t: AMD Ryzen 7 7800X3D\n"
+        model, vendor = parse_cpuinfo(cpu_txt)
+        self.assertEqual(vendor, "amd")
+        self.assertIn("7800X3D", model)
+
+        hybrid_lspci = (
+            "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD106M [GeForce RTX 4070] [10de:2860]\n"
+            "06:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Phoenix1 [1002:15bf]\n"
+        )
+        prof, names = parse_lspci_gpus(hybrid_lspci)
+        self.assertEqual(prof, "hybrid")
+        self.assertEqual(len(names), 2)
+
+    def test_parse_hyprctl_monitors_and_edid(self) -> None:
+        sample = """[
+          {"name": "FALLBACK", "width": 1920, "height": 1080, "refreshRate": 60.0},
+          {"name": "DP-1", "model": "27GP850", "width": 2560, "height": 1440, "refreshRate": 165.0, "vrr": true, "colorManagementPreset": "hdr"},
+          {"name": "HDMI-A-1", "model": "Secondary", "width": 1920, "height": 1080, "refreshRate": 60.0, "vrr": false}
+        ]"""
+        mons = parse_hyprctl_monitors(sample)
+        self.assertEqual(len(mons), 2)
+        self.assertEqual(mons[0].model, "27GP850")
+        self.assertEqual(mons[0].refresh_hz, 165)
+        self.assertTrue(mons[0].vrr_capable)
+        self.assertTrue(mons[0].hdr_capable)
+
+        edid = bytearray(128)
+        edid[54:59] = b"\x00\x00\x00\xfc\x00"
+        edid[59:72] = b"DELL U2723QE\n"
+        self.assertEqual(parse_edid_name(bytes(edid)), "DELL U2723QE")
+
+    def test_nobara_vs_fedora_driver_packages(self) -> None:
+        nobara_nv = SetupConfig(distro_id="nobara", gpu_profile="nvidia", install_gpu_drivers=True, install_vulkan32=True)
+        self.assertFalse(needs_rpmfusion(nobara_nv))
+        nobara_pkgs = resolve_dnf_packages(nobara_nv)
+        self.assertIn("akmod-nvidia", nobara_pkgs)
+        self.assertIn("nvidia-driver-cuda", nobara_pkgs)
+        self.assertIn("nvidia-driver-libs.i686", nobara_pkgs)
+        self.assertNotIn("xorg-x11-drv-nvidia-cuda", nobara_pkgs)
+
+        fedora_nv = SetupConfig(distro_id="fedora", gpu_profile="nvidia", install_gpu_drivers=True, install_vulkan32=True)
+        self.assertTrue(needs_rpmfusion(fedora_nv))
+        fedora_pkgs = resolve_dnf_packages(fedora_nv)
+        self.assertIn("akmod-nvidia", fedora_pkgs)
+        self.assertIn("xorg-x11-drv-nvidia-cuda", fedora_pkgs)
+        self.assertIn("xorg-x11-drv-nvidia-libs.i686", fedora_pkgs)
+
+    def test_real_fsr_generation(self) -> None:
+        env = build_fsr_env_content(3)
+        self.assertIn("WINE_FULLSCREEN_FSR=1", env)
+        self.assertIn("WINE_FULLSCREEN_FSR_STRENGTH=3", env)
+        script = build_fsr_wrapper_script(2560, 1440, 165, 2, vrr=True, hdr=True)
+        self.assertIn("gamescope -W", script)
+        self.assertIn("-F fsr --fsr-sharpness", script)
+        self.assertIn("--adaptive-sync", script)
+        self.assertIn("--hdr-enabled", script)
+
+    def test_dualboot_toml_update(self) -> None:
+        orig = '[stream]\nenabled = true\n\n[dual_boot]\nwindows_mount = "/old"\nwindows_user = "Old"\n'
+        updated = _update_dualboot_toml(orig, "/mnt/win", "Player", "/mnt/shared")
+        self.assertIn('windows_mount = "/mnt/win"', updated)
+        self.assertIn('windows_user = "Player"', updated)
+        self.assertIn('hdd = "/mnt/shared"', updated)
+        self.assertNotIn('"/old"', updated)
+        self.assertIn("[stream]", updated)
+
+    def test_dry_run_modifies_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_repo = Path(tmp) / "repo"
+            fake_repo.mkdir()
+            prof = SystemProfile(
+                distro_id="fedora",
+                distro_name="Fedora Linux 44",
+                fedora_version="44",
+                root_fstype="btrfs",
+                machine_type="desktop",
+                gpu_profile="hybrid",
+                monitors=[MonitorInfo("DP-1", "TestDisplay", 2560, 1440, 144, True, False)],
+            )
+            cfg = SetupConfig.from_profile(prof)
+            cfg.enable_dualboot = True
+            cfg.dry_run = True
+            for lang in ("en", "pt_BR"):
+                tr = Translator(lang)
+                plan = build_plan(cfg, tr, fake_repo, home=fake_home)
+                self.assertGreater(len(plan), 5)
+                logs: list[str] = []
+                execute_plan(plan, dry_run=True, on_log=logs.append)
+                self.assertTrue(any("[DRY-RUN]" in line for line in logs))
+                self.assertFalse(fake_home.exists(), "Dry-run must not create or touch files in HOME")
+
+
+if __name__ == "__main__":
+    unittest.main()

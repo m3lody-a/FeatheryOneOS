@@ -1,6 +1,6 @@
 //! `game-mode-hook on|off`: what FeatheryOne adds on top of Caelestia's game mode (which already
 //! strips animations, blur, gaps and shadows from Hyprland). Caelestia calls this hook whenever
-//! the mode changes, whether the switch came from the shortcut, the tablet panel or the shell
+//! the mode changes, whether the switch came from the shortcut or the shell
 //! itself.
 //!
 //! - On: the wallpaper stops (Waywallen `Pause`) and transparency switches to plain, with the

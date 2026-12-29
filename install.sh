@@ -3,13 +3,17 @@ set -euo pipefail
 
 usage() {
     cat <<EOF
-usage: ./install.sh [--uninstall]
+usage: ./install.sh [--no-snapshots] [--uninstall]
 
 Installs the FeatheryOne desktop tools for the current user.
-Files that need root (featheryone-snapshot and the dnf hook) are copied with sudo.
+For guided hardware, driver and desktop configuration, run ./feathery-setup instead.
 
-The Android link service, the Windows service, the game monitor and the core
-have their own install.sh in mobile/link, mobile/windows, desktop/game-monitor and core.
+Options:
+  --no-snapshots   Skip root installation of featheryone-snapshot and the dnf hook
+  --uninstall      Remove installed desktop tools, units and hooks
+
+The game monitor and the Rust core have their own install.sh in
+desktop/game-monitor and core.
 EOF
 }
 
@@ -18,12 +22,15 @@ D="$REPO/desktop"
 BIN="$HOME/.local/bin"
 SHARE="$HOME/.local/share/featheryone"
 UNITS="$HOME/.config/systemd/user"
+SYS_UNITS=/etc/systemd/system
 ROOT_BIN=/usr/local/bin/featheryone-snapshot
 DNF_HOOK=/etc/dnf/libdnf5-plugins/actions.d/featheryone-snapshot.actions
-TOOLS=(feathery featheryone-nexus-install caelestia-scheme-from-waywallen wallpaper-sync featheryone-notify mic-toggle)
+TOOLS=(feathery featheryone-nexus-install caelestia-scheme-from-waywallen wallpaper-sync featheryone-notify)
 USER_UNITS=(featheryone-backup.service featheryone-backup.timer featheryone-nexus-install.service)
+SNAP_UNITS=(featheryone-snapshot-status.service featheryone-snapshot-status.timer)
 
 install_all() {
+    local with_snapshots="$1"
     for cmd in python3 jq; do
         command -v "$cmd" >/dev/null || { echo "missing dependency: $cmd" >&2; exit 1; }
     done
@@ -39,30 +46,50 @@ install_all() {
     done
     install -m 644 "$D/systemd/wallpaper-sync.service.d/featheryone.conf" "$UNITS/wallpaper-sync.service.d/"
 
-    sudo install -m 755 "$D/sbin/featheryone-snapshot" "$ROOT_BIN"
-    sudo install -D -m 644 "$D/dnf/featheryone-snapshot.actions" "$DNF_HOOK"
+    if [[ "$with_snapshots" == "1" ]]; then
+        sudo install -m 755 "$D/sbin/featheryone-snapshot" "$ROOT_BIN"
+        sudo install -D -m 644 "$D/dnf/featheryone-snapshot.actions" "$DNF_HOOK"
+        for su in "${SNAP_UNITS[@]}"; do
+            sudo install -m 644 "$D/systemd/system/$su" "$SYS_UNITS/$su"
+        done
+        sudo systemctl daemon-reload
+        sudo systemctl enable --now featheryone-snapshot-status.timer >/dev/null 2>&1 || true
+        sudo "$ROOT_BIN" export-status >/dev/null 2>&1 || true
+    fi
 
-    systemctl --user daemon-reload
-    systemctl --user enable --now featheryone-backup.timer
-    systemctl --user enable featheryone-nexus-install.service
+    if systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user daemon-reload
+        systemctl --user enable --now featheryone-backup.timer
+        systemctl --user enable featheryone-nexus-install.service
+    else
+        echo "note: user systemd bus is not active in this session; units will activate on next graphical login."
+    fi
 
     echo "Done. Set up ~/.config/featheryone/local.json before the first backup (see the wiki)."
 }
 
 uninstall_all() {
-    systemctl --user disable --now featheryone-backup.timer featheryone-nexus-install.service 2>/dev/null || true
+    if systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user disable --now featheryone-backup.timer featheryone-nexus-install.service 2>/dev/null || true
+    fi
     for t in "${TOOLS[@]}"; do rm -f "$BIN/$t"; done
     for u in "${USER_UNITS[@]}"; do rm -f "$UNITS/$u"; done
     rm -f "$UNITS/wallpaper-sync.service.d/featheryone.conf"
     rmdir "$UNITS/wallpaper-sync.service.d" 2>/dev/null || true
     rm -rf "$SHARE/nexus" "$SHARE/branding"
-    sudo rm -f "$ROOT_BIN" "$DNF_HOOK"
-    systemctl --user daemon-reload
+    sudo systemctl disable --now featheryone-snapshot-status.timer 2>/dev/null || true
+    for su in "${SNAP_UNITS[@]}"; do sudo rm -f "$SYS_UNITS/$su"; done
+    sudo rm -f "$ROOT_BIN" "$DNF_HOOK" /run/featheryone/snapshots.json
+    sudo systemctl daemon-reload 2>/dev/null || true
+    if systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user daemon-reload
+    fi
     echo "Removed. Settings in ~/.config/featheryone were kept."
 }
 
 case "${1:-}" in
-    "") install_all ;;
+    "") install_all 1 ;;
+    --no-snapshots) install_all 0 ;;
     --uninstall) uninstall_all ;;
     -h|--help) usage ;;
     *) usage >&2; exit 2 ;;

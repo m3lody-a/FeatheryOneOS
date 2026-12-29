@@ -20,10 +20,6 @@ pub enum Watched {
     NotifyQueue,
     /// The legacy `pc-health` `problems.json`: each of its rounds is compared in shadow mode.
     HealthProblems,
-    /// Caelestia's `scheme.json`: the tablet panel's palette.
-    PanelPalette,
-    /// The PWSP slot list: the panel's soundboard.
-    PanelSoundboard,
 }
 
 pub struct FileWatch<T> {

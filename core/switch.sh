@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The switch: featheryd starts acting (active mode) and the existing pieces it replaces are
 # archived, so `./switch.sh --undo` can bring them back. Only the modules the core already has
-# are switched (core, session, health, integrity, dual-boot, stream); snapshots, updates,
-# palette and link stay with the existing pieces.
+# are switched (core, session, health, integrity, dual-boot, stream); snapshots, updates and
+# palette stay with the existing pieces.
 #
 #   ./switch.sh           activates (whatever holds D-Bus names takes effect from the next login)
 #   ./switch.sh --undo    puts everything back as it was, from the switch archive

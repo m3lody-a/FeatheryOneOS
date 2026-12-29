@@ -152,7 +152,7 @@ fn launch(m: &Manifest, l: &Launcher, args: &[String], hops: u8) -> u8 {
         }
     }
     let inspection = prepare_inspection(l);
-    // --inspect goes before the caller's arguments: the link (golive://...) stays last.
+    // --inspect goes before the caller's arguments so any target URI stays last.
     let all: Vec<String> = fixed
         .into_iter()
         .chain(

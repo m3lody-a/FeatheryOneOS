@@ -78,14 +78,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 `desktop/nexus/nexus-registry.patch` changes files of the Caelestia shell (https://github.com/caelestia-dots/shell) and is distributed under the GNU General Public License v3.0, the same license as Caelestia.
 
-## Rubik font
-
-`mobile/android/core/designsystem/src/main/res/font/rubik_*.ttf`, SIL Open Font License 1.1. Full text in `mobile/android/core/designsystem/src/main/assets/licenses/rubik-ofl.txt`.
-
-## Material Symbols
-
-The `ic_*.xml` icons in `mobile/android/core/designsystem/src/main/res/drawable/` come from Google's Material Symbols, Apache License 2.0. Full text in `mobile/android/core/designsystem/src/main/assets/licenses/material-symbols-apache-2.0.txt`.
-
 ## Built from source
 
 `build/build.py` downloads and builds Hyprland, Quickshell and their dependencies from their upstream repositories. Their code is not included here and keeps its own licenses.

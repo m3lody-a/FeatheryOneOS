@@ -44,22 +44,19 @@ pub fn discord_env(section: &DualBoot) -> DiscordEnv {
     }
 }
 
-/// The `os-switch-sync` environment with the section's paths: the system `sqlite3` (the
-/// database is read-only), the link under `$HOME/.local/bin` and the `windows-export` deadline.
+/// The `os-switch-sync` environment with the section's paths and the system `sqlite3`
+/// (the database is read-only).
 pub fn os_switch_sync_env(section: &DualBoot) -> crate::os_switch_sync::SyncEnv {
     let home = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_default();
-    let featheryone_link = home.join(".local/bin/featheryone-link");
     crate::os_switch_sync::SyncEnv {
         home,
         hdd: section.hdd.clone(),
         windows: section.windows_mount.clone(),
         windows_user: section.windows_user.clone(),
         sqlite3: PathBuf::from("/usr/bin/sqlite3"),
-        featheryone_link,
-        export_deadline: crate::os_switch_sync::EXPORT_DEADLINE,
     }
 }
 

@@ -2,31 +2,47 @@
   <img src="desktop/branding/featheryone-banner.png" alt="FeatheryOne">
 </p>
 
-# FeatheryOne
+# FeatheryOneOS
 
-My Linux desktop, put together as one system: Nobara 44 with Hyprland, the Caelestia shell and
-Waywallen wallpapers. The colours come from the wallpaper and reach the bar, the terminal, GTK/Qt apps,
+A Linux desktop built as one system on Nobara 44 (or Fedora) with Hyprland, the Caelestia shell and
+Waywallen wallpapers. Wallpaper colours propagate automatically to the bar, terminal, GTK/Qt apps,
 Steam and Discord.
 
-This repo has the pieces that keep it running: snapshots before changes, backups, a reproducible build
-of Hyprland and friends, a colour settings page inside the shell (with an optional liquid glass
-look), a small Android app to check on and control the PC, a control panel for an old Android tablet
-over USB or Wi-Fi, and an experimental core in Rust that runs in shadow mode until I switch it on.
+This repository contains the tools that run and maintain the desktop:
 
-It was made for my own machine. You can use it, but expect to adapt things.
+- Btrfs snapshots before package changes, configuration mirroring and encrypted backups
+- A guided installer (`./feathery-setup`) for GPU drivers, gaming tools and desktop preferences
+- A reproducible source build of Hyprland, Quickshell and companion packages
+- A colour settings page inside Caelestia Nexus, with optional liquid glass transparency
+- A Hyprland game window router and an experimental Rust core (`featheryd`) that starts in shadow mode
 
 ## Quick start
+
+Clone the repository and launch the setup wizard (GTK 4 on graphical sessions, interactive CLI over
+TTY or SSH, with a real-time EN / PT-BR toggle and dry-run simulation):
 
 ```bash
 git clone https://github.com/m3lody-a/FeatheryOneOS.git
 cd FeatheryOneOS
+./feathery-setup
+```
+
+To test the planned commands without modifying the machine:
+
+```bash
+./feathery-setup --dry-run
+```
+
+If you only want to copy the desktop scripts, units and snapshot hook directly without the wizard:
+
+```bash
 ./install.sh
 ```
 
-Everything else (requirements, configuration, the Android app, recovery) is in the
+Requirements, configuration files, dual-boot setup and recovery steps are documented in the
 [wiki](https://github.com/m3lody-a/FeatheryOneOS/wiki).
 
 ## License
 
-[PolyForm Strict 1.0.0](LICENSE.md) for my code. Third-party files keep their own licenses, see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[PolyForm Strict 1.0.0](LICENSE.md) for project code. Third-party patches and files keep their own
+licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

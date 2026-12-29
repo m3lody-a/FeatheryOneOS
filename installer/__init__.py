@@ -1,0 +1,1 @@
+"""FeatheryOneOS setup wizard package."""

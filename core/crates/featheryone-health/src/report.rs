@@ -1,4 +1,4 @@
-//! The report a human reads and the `problems.json` the mobile app reads: byte for byte what
+//! The human-readable health report and `problems.json`: byte for byte what
 //! the legacy `pc-health` script produces, with Python's 1-space indent and the level marks.
 
 use serde::Serialize;

@@ -131,18 +131,12 @@ async fn seen_message(tray: &mut TrayShadow, message: zbus::Message, core: &Rc<R
     }
     match header.member().map(|m| m.as_str()) {
         Some("Notify") => {
-            let Ok((app, _, _, title, body, _, hints, _)) =
+            let Ok((app, _, _, title, _, _, hints, _)) =
                 message.body().deserialize::<NotifyArgs>()
             else {
                 return;
             };
             play_sound(core, &app, &hints);
-            // FeatheryOne's own notifications carry the level hint: they do not go to the panel.
-            if !hints.contains_key(LEVEL_HINT) {
-                if let Some(panel) = &core.borrow().panel {
-                    panel.notification(&app, &title, &body);
-                }
-            }
             if !core.borrow().shadow {
                 return;
             }

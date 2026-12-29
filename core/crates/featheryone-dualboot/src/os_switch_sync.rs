@@ -2,8 +2,7 @@
 //! the OS switch. The contract with the Windows side is file-based: `state.json` and the
 //! frame on the HDD, and Equicord's settings converted to Windows paths on C: with a
 //! `.bak-linux` backup made on the first overwrite. The Waywallen database is read through
-//! the system `sqlite3`, with no new dependency; `featheryone-link windows-export` is still
-//! called by name with a 30 s deadline. A missing HDD is the only path that exits 1;
+//! the system `sqlite3`, with no new dependency. A missing HDD is the only path that exits 1;
 //! everything else swallows the error and exits 0, like the original script: the OS switch
 //! must not stop because of this.
 
@@ -11,14 +10,10 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
 
 use tokio::process::Command as AsyncCommand;
 
 use crate::json::Json;
-
-/// Deadline for `featheryone-link windows-export`, the original script's.
-pub const EXPORT_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The paths and external programs of the sync, as chosen by whoever runs it.
 #[derive(Debug, Clone)]
@@ -33,10 +28,6 @@ pub struct SyncEnv {
     pub windows_user: String,
     /// The system `sqlite3`, used to read the Waywallen database.
     pub sqlite3: PathBuf,
-    /// The `featheryone-link` executable (`$HOME/.local/bin`).
-    pub featheryone_link: PathBuf,
-    /// The deadline for `windows-export`.
-    pub export_deadline: Duration,
 }
 
 impl SyncEnv {
@@ -66,10 +57,9 @@ impl SyncEnv {
     }
 }
 
-/// The sync: exports the paired devices, carries over the wallpaper and Equicord. The exit
-/// code is the original script's: 1 only when the HDD is not mounted.
+/// The sync: carries over the wallpaper and Equicord settings to the Windows side.
+/// Exits 1 only when the HDD is not mounted.
 pub async fn run(env: &SyncEnv, err: &mut dyn Write) -> u8 {
-    export_devices(env, err).await;
     if !env.hdd.is_dir() {
         log(err, "HDD not mounted; nothing to do");
         return 1;
@@ -93,68 +83,6 @@ pub async fn run(env: &SyncEnv, err: &mut dyn Write) -> u8 {
 /// A progress line of the sync, with the usual prefix, on stderr.
 fn log(err: &mut dyn Write, message: &str) {
     let _ = writeln!(err, "os-switch-sync: {message}");
-}
-
-/// `featheryone-link windows-export`: the paired devices become valid on Windows. Without the
-/// program, silence; its output is logged, and an expired deadline does not bring the sync down.
-async fn export_devices(env: &SyncEnv, err: &mut dyn Write) {
-    if !env.featheryone_link.exists() {
-        return;
-    }
-    let spawned = AsyncCommand::new(&env.featheryone_link)
-        .arg("windows-export")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
-    let output = match spawned {
-        Err(e) => {
-            log(
-                err,
-                &format!(
-                    "FeatheryOne failed: running {}: {e}",
-                    env.featheryone_link.display()
-                ),
-            );
-            return;
-        }
-        Ok(child) => {
-            match tokio::time::timeout(env.export_deadline, child.wait_with_output()).await {
-                Err(_) => {
-                    log(
-                        err,
-                        &format!(
-                            "FeatheryOne failed: windows-export did not finish within {} s",
-                            env.export_deadline.as_secs()
-                        ),
-                    );
-                    return;
-                }
-                Ok(Err(e)) => {
-                    log(err, &format!("FeatheryOne failed: {e}"));
-                    return;
-                }
-                Ok(Ok(output)) => output,
-            }
-        }
-    };
-    // Stdout takes precedence over stderr; only the exit code when both are silent.
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let text = if stdout.is_empty() { stderr } else { stdout };
-    let text = text.trim();
-    if text.is_empty() {
-        log(
-            err,
-            &format!(
-                "featheryone-link windows-export exited with {}",
-                output.status.code().unwrap_or(-1)
-            ),
-        );
-    } else {
-        log(err, text);
-    }
 }
 
 /// The wallpaper: the Waywallen id, the scene name and the palette's primary colour in

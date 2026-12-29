@@ -175,7 +175,6 @@ dependencies = [
  "featheryone-dualboot",
  "featheryone-health",
  "featheryone-integrity",
- "featheryone-panel",
  "featheryone-root",
  "featheryone-session",
  "featheryone-stream",
@@ -241,21 +240,6 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror",
-]
-
-[[package]]
-name = "featheryone-panel"
-version = "0.1.0"
-dependencies = [
- "featheryone",
- "featheryone-session",
- "futures-util",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "zbus",
 ]
 
 [[package]]

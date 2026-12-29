@@ -1,5 +1,5 @@
 //! Disk space: a direct `statvfs` with the thresholds and texts below (10% on the NVMe, 5% on
-//! the HDD, error below half the minimum), with the `kind` of disk the mobile app uses.
+//! the HDD, error below half the minimum), tagged by disk kind.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;

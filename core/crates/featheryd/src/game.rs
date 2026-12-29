@@ -51,7 +51,6 @@ pub async fn watch(conn: Connection, unit_name: String, core: Rc<RefCell<Core>>)
     }
     let mut c = core.borrow_mut();
     c.game = None;
-    c.sync_panel_replay();
 }
 
 async fn follow(conn: &Connection, unit_name: &str, core: &Rc<RefCell<Core>>) -> zbus::Result<()> {
@@ -113,7 +112,6 @@ async fn set_game(core: &Rc<RefCell<Core>>, open: bool) {
             c.game_changed = Some(std::time::Instant::now());
         }
         c.game = Some(open);
-        c.sync_panel_replay();
         was_open && !open
     };
     if closed_now {

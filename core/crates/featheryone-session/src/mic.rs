@@ -256,7 +256,7 @@ pub fn wpctl_muted(output: &str) -> Option<bool> {
 }
 
 /// The physical inputs in the dump (id and the `Props` mute, when declared), in `status` order,
-/// for callers that need to re-read each one's mute through `wpctl` (the tablet panel).
+/// for callers that need to re-read each one's mute through `wpctl`.
 pub fn source_mutes(dump: &[Value]) -> Vec<(i64, Option<bool>)> {
     sources(dump).iter().map(|s| (s.id, s.muted)).collect()
 }

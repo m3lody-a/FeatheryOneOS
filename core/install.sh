@@ -31,7 +31,6 @@ MANIFEST="$HOME/.config/featheryone/manifest.toml"
 SYSTEM_UNITS=/etc/systemd/system
 ROOT_CONFIG=/etc/featheryone/root.toml
 ROOT_UNITS=(featheryd-root.socket featheryd-root.service featheryd-boot.service)
-LINK="$(cd .. && pwd)/mobile/link"
 # The unit currently in place (from the old install, if any) comes back if the new one does
 # not start.
 previous_unit=""
@@ -83,13 +82,15 @@ remove_root_service() {
     sudo -n systemctl daemon-reload
 }
 
-# The root service answers and reads the UEFI state the same way efibootmgr does.
+# The root service answers and, on UEFI machines, reads the boot state like efibootmgr.
 root_smoke_test() {
     local status current
     "$DESTDIR/feathery" root ping || return 1
-    status=$("$DESTDIR/feathery" root boot.status) || return 1
-    current=$(sudo -n efibootmgr | sed -n 's/^BootCurrent: //p')
-    grep -q "current: $current" <<<"$status"
+    if [[ -d /sys/firmware/efi ]] && command -v efibootmgr >/dev/null 2>&1; then
+        status=$("$DESTDIR/feathery" root boot.status) || return 1
+        current=$(sudo -n efibootmgr | sed -n 's/^BootCurrent: //p')
+        [[ -z $current ]] || grep -q "current: $current" <<<"$status"
+    fi
 }
 
 uninstall() {
@@ -137,11 +138,6 @@ if [[ ${1:-} == --uninstall ]]; then
 fi
 
 cargo test --workspace
-# The phone app talks to the link service: its tests must pass before anything is installed.
-if ! (cd "$LINK" && python3 -m unittest discover -q -s tests -t .); then
-    echo "the link tests (phone app) failed; nothing was installed" >&2
-    exit 1
-fi
 cargo build --release
 # The single binary dispatches on argv[0]: invoked as feathery, it is the CLI.
 (exec -a feathery "$BUILT" manifest check manifest.toml)

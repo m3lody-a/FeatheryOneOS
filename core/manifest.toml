@@ -19,29 +19,9 @@ inhibit_idle = "Minecraft"
 inhibit_reason = "Playing"
 
 [[launcher]]
-name = "mc-java17"
-exec = "~/.minecraft/runtime/homestead-java17/bin/java"
-env = { HYPR_GAME = "1", XDG_SESSION_TYPE = "x11" }
-unset = ["WAYLAND_DISPLAY"]
-inhibit_idle = "Minecraft"
-inhibit_reason = "Playing"
-
-[[launcher]]
 name = "winebrowser-open"
 exec = "xdg-open"
 detach = true
-
-[[launcher]]
-name = "go-live"
-exec = "~/.local/opt/golive/current/golive.AppImage"
-args = ["--no-sandbox"]
-env_default = { XDG_CURRENT_DESKTOP = "Hyprland" }
-env_append = { XDG_CURRENT_DESKTOP = "GNOME" }
-if_missing = "Go Live not found"
-no_new_privs = { unit = "app-golive", description = "Go Live" }
-# The styling and layout fix run inside the main process (the site is remote): the launcher
-# opens the app with --inspect on a random port and injects the script through the inspector.
-inspect_inject = { script = "~/.local/share/featheryone/golive/inject.js", timeout = 30 }
 
 [[launcher]]
 name = "spotify-web"
@@ -61,7 +41,7 @@ args = [
   "--enable-features=PulseaudioLoopbackForScreenShare,GetDisplayMediaWindowAudioCapture",
   "--disable-print-preview",
   "--password-store=basic",
-  "--load-extension={home}/.config/helium/caelestia-spotify-ext,{home}/.config/helium/golive-open-app",
+  "--load-extension={home}/.config/helium/caelestia-spotify-ext",
 ]
 
 # Integrity rules: the desired state of the home directory, watched by events and reapplied
@@ -151,19 +131,6 @@ file = { source = "~/.local/share/featheryone/shell/FeatherySettings.qml", desti
 [[integrity.rule]]
 file = { source = "~/.local/share/featheryone/nexus/FeatheryColours.qml", destination = "~/.config/quickshell/caelestia/modules/nexus/pages/feathery/FeatheryColours.qml" }
 
-[[launcher.route]]
-to = "go-live"
-hosts = ["golive.nemtudo.me"]
-keep_if = ["?web", "&web"]
-vars = { room = { chars = "A-Za-z0-9_-", max = 32 } }
-
-[[launcher.route.path]]
-match = "/"
-
-[[launcher.route.path]]
-match = "/watch/{room}"
-args = ["golive://watch/{room}"]
-
 [dual_boot]
 # Switching systems: paths that form the contract with the Windows side (Windows-Setup handoff).
 # hdd = "/run/media/<user>/<disk>"   # without it, os-switch and discord-vc refuse and health skips the HDD
@@ -179,11 +146,3 @@ discord_devtools_port = 9223
 # only to replace that list.
 [stream]
 enabled = true
-
-# Tablet panel: an HTTP server on loopback only, exposed through adb reverse. A device without
-# the package below is ignored.
-[panel]
-enabled = true
-port = 47810
-package = "one.feathery.panel"
-rate_limit = 30

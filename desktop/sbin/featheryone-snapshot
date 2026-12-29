@@ -114,6 +114,24 @@ def cmd_list(as_json: bool) -> None:
         tags = ",".join(s["tags"]) or "-"
         print(f"{s['name']}  {when}  {tags:<14} {s['comments']}")
 
+def export_status() -> int:
+    out_dir = Path("/run/featheryone")
+    out_file = out_dir / "snapshots.json"
+    out_tmp = out_dir / "snapshots.json.tmp"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(out_dir, 0o755)
+    try:
+        items = snapshots()
+    except SystemExit:
+        items = []
+    except Exception as e:
+        log(f"export-status: {e!r}", quiet=True)
+        items = []
+    out_tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.chmod(out_tmp, 0o644)
+    out_tmp.replace(out_file)
+    return 0
+
 def dnf_hook() -> int:
     try:
         note = ""
@@ -185,16 +203,27 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create"); c.add_argument("kind"); c.add_argument("note", nargs="*")
     sub.add_parser("dnf-hook")
+    sub.add_parser("export-status")
     p = sub.add_parser("prune"); p.add_argument("kind"); p.add_argument("keep", nargs="?", type=int)
     l = sub.add_parser("list"); l.add_argument("--json", action="store_true")
     r = sub.add_parser("restore-path"); r.add_argument("snapshot"); r.add_argument("paths", nargs="+"); r.add_argument("--yes", action="store_true")
     a = ap.parse_args()
     if a.cmd == "create":
-        return 0 if create(a.kind, " ".join(a.note)) else 1
+        ok = create(a.kind, " ".join(a.note))
+        with contextlib.suppress(Exception):
+            export_status()
+        return 0 if ok else 1
     if a.cmd == "dnf-hook":
-        return dnf_hook()
+        rc = dnf_hook()
+        with contextlib.suppress(Exception):
+            export_status()
+        return rc
+    if a.cmd == "export-status":
+        return export_status()
     if a.cmd == "prune":
         prune(a.kind, a.keep)
+        with contextlib.suppress(Exception):
+            export_status()
         return 0
     if a.cmd == "list":
         cmd_list(a.json)

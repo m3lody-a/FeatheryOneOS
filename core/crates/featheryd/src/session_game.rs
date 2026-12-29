@@ -98,10 +98,9 @@ impl Watch {
         self.schedule_scan();
     }
 
-    /// A window's title changed: the decision is redone while the window is under review, and the
-    /// game name on the panel follows the title of a game window that is already placed.
+    /// A window's title changed: the decision is redone while the window is under review.
     pub fn title_changed(&mut self, address: &str) {
-        if self.pending.contains_key(address) || self.monitor.is_routed(address) {
+        if self.pending.contains_key(address) {
             self.schedule_scan();
         }
     }
@@ -296,7 +295,6 @@ impl Watch {
         let config = self.core.borrow().manifest.monitors.clone();
         let had_games = self.monitor.has_games();
         let actions = self.monitor.scan(&clients, &monitors, &config);
-        self.publish_game_name(&clients);
         for action in actions {
             let routed = if let Action::Route { address, .. } = &action {
                 Some(address.clone())
@@ -317,19 +315,6 @@ impl Watch {
             self.grace();
         }
         Ok(self.monitor.has_games())
-    }
-
-    /// The open game's name for the tablet panel, taken from the game window's title (which can
-    /// change after the map, like TF2's); without a game window, `None`.
-    fn publish_game_name(&self, clients: &[Value]) {
-        let core = self.core.borrow();
-        let Some(panel) = &core.panel else { return };
-        let name = if self.monitor.has_games() {
-            crate::panel::game_name(clients, |address| self.monitor.is_routed(address))
-        } else {
-            None
-        };
-        panel.set_game(name.as_deref());
     }
 
     /// What the decision says: in active mode it executes, in shadow mode it only schedules the

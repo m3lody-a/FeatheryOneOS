@@ -1,6 +1,0 @@
-[Unit]
-Description=FeatheryOne: restart @NAME@ (requested from phone)
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/libexec/featheryone/featheryone-restart @NAME@

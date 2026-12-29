@@ -10,7 +10,6 @@ publish.workspace = true
 featheryone = { path = "../featheryone" }
 featheryone-health = { path = "../featheryone-health" }
 featheryone-integrity = { path = "../featheryone-integrity" }
-featheryone-panel = { path = "../featheryone-panel" }
 featheryone-root = { path = "../featheryone-root" }
 featheryone-session = { path = "../featheryone-session" }
 featheryone-stream = { path = "../featheryone-stream" }
