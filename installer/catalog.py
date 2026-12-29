@@ -103,7 +103,7 @@ def resolve_dnf_packages(cfg: SetupConfig) -> list[str]:
     if cfg.distro_id not in ("nobara", "fedora"):
         return []
 
-    pkgs: list[str] = ["python3", "jq", "rsync"]
+    pkgs: list[str] = ["python3", "jq", "rsync", "git"]
     is_nobara = cfg.distro_id == "nobara"
 
     if cfg.install_gpu_drivers:

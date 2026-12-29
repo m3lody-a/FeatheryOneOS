@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""FeatheryOneOS setup wizard launcher (GTK 4 GUI with automatic CLI fallback)."""
+"""FeatheryOneOS setup wizard launcher."""
 from __future__ import annotations
 
-import argparse
-import os
 from pathlib import Path
 import sys
 
@@ -11,73 +9,8 @@ REPO_DIR = Path(__file__).resolve().parent
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from installer.cli import run_cli_wizard  # noqa: E402
-from installer.i18n import Translator  # noqa: E402
-
-
-def _can_start_gtk() -> bool:
-    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
-        return False
-    try:
-        import gi
-
-        gi.require_version("Gtk", "4.0")
-        from gi.repository import Gtk
-
-        return bool(Gtk.init_check())
-    except Exception:
-        return False
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="feathery-setup",
-        description="Guided hardware, driver and desktop setup wizard for FeatheryOneOS.",
-    )
-    parser.add_argument(
-        "--lang",
-        default=os.environ.get("FEATHERY_LANG", "en"),
-        help="Initial interface language: en (default) or pt-BR",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Enable dry-run mode (simulate commands and file writes without changing the system)",
-    )
-    parser.add_argument(
-        "--cli",
-        action="store_true",
-        help="Run the interactive terminal wizard instead of the GTK 4 window",
-    )
-    parser.add_argument(
-        "--non-interactive",
-        action="store_true",
-        help="Run in terminal mode using auto-detected defaults without prompting (useful with --dry-run)",
-    )
-    args = parser.parse_args(argv)
-    tr = Translator(args.lang)
-
-    if args.cli or args.non_interactive:
-        return run_cli_wizard(
-            REPO_DIR,
-            lang=tr.lang,
-            force_dry_run=args.dry_run,
-            non_interactive=args.non_interactive,
-        )
-
-    if not _can_start_gtk():
-        print(tr.t("cli_no_gui_notice"), file=sys.stderr)
-        return run_cli_wizard(
-            REPO_DIR,
-            lang=tr.lang,
-            force_dry_run=args.dry_run,
-            non_interactive=False,
-        )
-
-    from installer.ui import run_gtk_wizard
-
-    return run_gtk_wizard(REPO_DIR, lang=tr.lang, initial_dry_run=args.dry_run)
+from installer.entry import main  # noqa: E402
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(default_dir=REPO_DIR))

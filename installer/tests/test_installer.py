@@ -21,7 +21,7 @@ from installer.detect import (
     parse_lspci_gpus,
     parse_os_release,
 )
-from installer.executor import _update_dualboot_toml, build_plan, execute_plan
+from installer.executor import _update_dualboot_toml, build_plan, execute_plan, is_valid_repo_dir
 from installer.i18n import STRINGS, Translator
 
 
@@ -147,6 +147,28 @@ class InstallerTests(unittest.TestCase):
                 execute_plan(plan, dry_run=True, on_log=logs.append)
                 self.assertTrue(any("[DRY-RUN]" in line for line in logs))
                 self.assertFalse(fake_home.exists(), "Dry-run must not create or touch files in HOME")
+
+    def test_standalone_vs_local_repo_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_home = base / "home"
+            empty_dir = base / "downloads"
+            empty_dir.mkdir()
+            self.assertFalse(is_valid_repo_dir(empty_dir))
+
+            cfg = SetupConfig(distro_id="nobara", install_desktop_tools=True)
+            tr = Translator("en")
+            standalone_plan = build_plan(cfg, tr, empty_dir, home=fake_home)
+            self.assertIn("fetch_repo", [s.key for s in standalone_plan])
+
+            local_repo = base / "repo"
+            (local_repo / "desktop").mkdir(parents=True)
+            (local_repo / "core").mkdir(parents=True)
+            (local_repo / "install.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            self.assertTrue(is_valid_repo_dir(local_repo))
+
+            repo_plan = build_plan(cfg, tr, local_repo, home=fake_home)
+            self.assertNotIn("fetch_repo", [s.key for s in repo_plan])
 
 
 if __name__ == "__main__":

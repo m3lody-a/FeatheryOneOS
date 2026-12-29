@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import datetime as dt
+import io
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,9 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 from typing import Callable
+import urllib.request
 
 from installer.catalog import (
     MANGOHUD_STARTER_CONF,
@@ -41,6 +44,62 @@ class StepAction:
 
 def _timestamp() -> str:
     return dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+REPO_URL = "https://github.com/m3lody-a/FeatheryOneOS.git"
+TARBALL_URL = "https://github.com/m3lody-a/FeatheryOneOS/archive/refs/heads/main.tar.gz"
+
+
+def is_valid_repo_dir(path: Path | None) -> bool:
+    if path is None:
+        return False
+    return (path / "install.sh").is_file() and (path / "desktop").is_dir() and (path / "core").is_dir()
+
+
+def fetch_repository(target_dir: Path, dry_run: bool, log: LogCallback) -> None:
+    if is_valid_repo_dir(target_dir):
+        if (target_dir / ".git").is_dir() and shutil.which("git"):
+            run_cmd(["git", "-C", str(target_dir), "pull", "--ff-only"], needs_root=False, dry_run=dry_run, log=log)
+        else:
+            log(f"Using existing FeatheryOneOS files at {target_dir}")
+        return
+
+    if dry_run:
+        log(f"[DRY-RUN] fetch {REPO_URL} -> {target_dir}")
+        return
+
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    if shutil.which("git"):
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+        run_cmd(["git", "clone", "--depth", "1", REPO_URL, str(target_dir)], needs_root=False, dry_run=False, log=log)
+        return
+
+    log(f"Downloading {TARBALL_URL} ...")
+    with urllib.request.urlopen(TARBALL_URL, timeout=60) as resp:
+        raw = resp.read()
+    tmp_extract = target_dir.with_name(f".featheryoneos-extract-{os.getpid()}")
+    if tmp_extract.exists():
+        shutil.rmtree(tmp_extract)
+    tmp_extract.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+        tf.extractall(tmp_extract, filter="data")
+    subdirs = [p for p in tmp_extract.iterdir() if p.is_dir()]
+    src_root = subdirs[0] if len(subdirs) == 1 else tmp_extract
+    if target_dir.exists():
+        shutil.rmtree(target_dir)
+    shutil.move(str(src_root), str(target_dir))
+    shutil.rmtree(tmp_extract, ignore_errors=True)
+    for script in (
+        target_dir / "install.sh",
+        target_dir / "core/install.sh",
+        target_dir / "core/switch.sh",
+        target_dir / "core/glass-build.sh",
+        target_dir / "desktop/game-monitor/install.sh",
+    ):
+        if script.is_file():
+            os.chmod(script, 0o755)
+    log(f"Extracted FeatheryOneOS to {target_dir}")
 
 
 def write_file_safely(path: Path, content: str, mode: int, dry_run: bool, log: LogCallback) -> None:
@@ -135,6 +194,8 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
         config_home = Path(os.environ.get("XDG_CONFIG_HOME") or (home_dir / ".config"))
     feathery_cfg_dir = config_home / "featheryone"
     local_bin = home_dir / ".local/bin"
+    standalone = not is_valid_repo_dir(repo_dir)
+    effective_repo = (home_dir / ".local/share/featheryone/FeatheryOneOS") if standalone else repo_dir
     w, h = cfg.parse_resolution()
 
     actions: list[StepAction] = []
@@ -264,7 +325,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
         def _do_starter(dry: bool, log: LogCallback) -> None:
             if not local_json_path.exists():
                 starter_local = {
-                    "repo": str(repo_dir),
+                    "repo": str(effective_repo),
                     "disk_dir": "",
                     "server": "",
                     "server_home": "",
@@ -284,11 +345,27 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("starter_configs", starter_title, f"{local_json_path}, {capture_path}", False, _do_starter))
 
+    # 9b. Fetch repository automatically when running from the standalone release binary
+    needs_repo_files = (
+        cfg.install_desktop_tools
+        or cfg.install_game_monitor
+        or cfg.install_core_shadow
+        or cfg.build_hyprland_source
+        or cfg.enable_dualboot
+    )
+    if standalone and needs_repo_files:
+        fetch_title = tr.t("sum_plan_fetch_repo", path=str(effective_repo))
+
+        def _do_fetch(dry: bool, log: LogCallback) -> None:
+            fetch_repository(effective_repo, dry, log)
+
+        actions.append(StepAction("fetch_repo", fetch_title, f"{REPO_URL} -> {effective_repo}", False, _do_fetch))
+
     # 10. Dual-boot manifest section
     if cfg.enable_dualboot:
         db_title = tr.t("sum_plan_dualboot")
         manifest_dst = feathery_cfg_dir / "manifest.toml"
-        manifest_src = repo_dir / "core/manifest.toml"
+        manifest_src = effective_repo / "core/manifest.toml"
 
         def _do_dualboot(dry: bool, log: LogCallback) -> None:
             base_text = ""
@@ -339,10 +416,9 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
         desk_title = tr.t("sum_plan_desktop", cmd=shown_cmd)
 
         def _do_desktop(dry: bool, log: LogCallback) -> None:
-            # Prime sudo cache in terminal if snapshots need root so install.sh runs cleanly
             if cfg.install_snapshots and not dry and os.geteuid() != 0 and sys.stdin.isatty():
                 run_cmd(["true"], needs_root=True, dry_run=False, log=log)
-            run_cmd(cmd, needs_root=False, dry_run=dry, log=log, cwd=repo_dir)
+            run_cmd(cmd, needs_root=False, dry_run=dry, log=log, cwd=effective_repo)
 
         actions.append(StepAction("desktop_install", desk_title, shown_cmd, cfg.install_snapshots, _do_desktop))
 
@@ -354,7 +430,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
             gm_cmd.extend(["--main-model", cfg.monitor_model.strip()])
 
         def _do_gamemon(dry: bool, log: LogCallback) -> None:
-            run_cmd(gm_cmd, needs_root=False, dry_run=dry, log=log, cwd=repo_dir / "desktop/game-monitor")
+            run_cmd(gm_cmd, needs_root=False, dry_run=dry, log=log, cwd=effective_repo / "desktop/game-monitor")
 
         actions.append(StepAction("game_monitor", gm_title, " ".join(gm_cmd), False, _do_gamemon))
 
@@ -365,7 +441,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
         def _do_core(dry: bool, log: LogCallback) -> None:
             if not dry and os.geteuid() != 0 and sys.stdin.isatty():
                 run_cmd(["true"], needs_root=True, dry_run=False, log=log)
-            run_cmd(["./install.sh"], needs_root=False, dry_run=dry, log=log, cwd=repo_dir / "core")
+            run_cmd(["./install.sh"], needs_root=False, dry_run=dry, log=log, cwd=effective_repo / "core")
 
         actions.append(StepAction("core_install", core_title, "core/install.sh", True, _do_core))
 
@@ -374,7 +450,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
         hb_title = tr.t("sum_plan_hyprbuild")
 
         def _do_hyprbuild(dry: bool, log: LogCallback) -> None:
-            run_cmd(["python3", "build/build.py"], needs_root=False, dry_run=dry, log=log, cwd=repo_dir)
+            run_cmd(["python3", "build/build.py"], needs_root=False, dry_run=dry, log=log, cwd=effective_repo)
 
         actions.append(StepAction("hypr_build", hb_title, "python3 build/build.py", False, _do_hyprbuild))
 

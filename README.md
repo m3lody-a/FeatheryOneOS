@@ -18,8 +18,18 @@ This repository contains the tools that run and maintain the desktop:
 
 ## Quick start
 
-Clone the repository and launch the setup wizard (GTK 4 on graphical sessions, interactive CLI over
-TTY or SSH, with a real-time EN / PT-BR toggle and dry-run simulation):
+Download the standalone `feathery-setup-linux-x86_64` executable from the
+[latest release](https://github.com/m3lody-a/FeatheryOneOS/releases/latest) and run it (opens a GTK 4
+window on graphical sessions or an interactive CLI wizard over TTY/SSH, with a live EN / PT-BR toggle
+and dry-run simulation):
+
+```bash
+curl -fLO https://github.com/m3lody-a/FeatheryOneOS/releases/latest/download/feathery-setup-linux-x86_64
+chmod +x feathery-setup-linux-x86_64
+./feathery-setup-linux-x86_64
+```
+
+Or run directly from a local git clone:
 
 ```bash
 git clone https://github.com/m3lody-a/FeatheryOneOS.git
@@ -27,10 +37,10 @@ cd FeatheryOneOS
 ./feathery-setup
 ```
 
-To test the planned commands without modifying the machine:
+To simulate every planned command without modifying the machine:
 
 ```bash
-./feathery-setup --dry-run
+./feathery-setup-linux-x86_64 --dry-run
 ```
 
 If you only want to copy the desktop scripts, units and snapshot hook directly without the wizard:

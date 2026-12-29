@@ -708,6 +708,10 @@ def run_gtk_wizard(repo_dir: Path, *, lang: str = "en", initial_dry_run: bool = 
     app = Gtk.Application(application_id="org.featheryone.Setup")
 
     def _on_activate(application: Gtk.Application) -> None:
+        existing = application.get_windows()
+        if existing:
+            existing[0].present()
+            return
         win = WizardWindow(application, repo_dir, tr, initial_dry_run=initial_dry_run)
         win.present()
 
