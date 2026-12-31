@@ -48,6 +48,10 @@ class InstallerTests(unittest.TestCase):
             for key, text in table.items():
                 self.assertTrue(text.strip(), f"Empty translation for {lang}.{key}")
                 self.assertNotIn("\u2014", text, f"Em-dash found in {lang}.{key}")
+                self.assertNotIn("\u2013", text, f"En-dash found in {lang}.{key}")
+        self.assertEqual(STRINGS["pt_BR"]["btn_apply"], "Aplicar Configuração")
+        self.assertEqual(STRINGS["pt_BR"]["sum_log_header"], "Log de Execução")
+        self.assertEqual(STRINGS["pt_BR"]["btn_next"], "Avançar")
 
     def test_translator_toggle(self) -> None:
         tr = Translator("en")
@@ -242,6 +246,9 @@ class InstallerTests(unittest.TestCase):
                 self.assertTrue(pkgs, f"Expected packages for {did}")
                 cmds = build_install_commands(family, pkgs)
                 self.assertTrue(cmds)
+                if family == "arch":
+                    self.assertIn("-Syu", cmds[0], "Arch pacman must use -Syu to avoid partial upgrades")
+                    self.assertNotIn("-Sy", cmds[0])
                 plan = build_plan(cfg, tr, local_repo, home=fake_home)
                 keys = [s.key for s in plan]
                 self.assertIn("sys_pkgs", keys)

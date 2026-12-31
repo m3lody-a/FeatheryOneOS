@@ -56,7 +56,7 @@ def _timestamp() -> str:
     return dt.datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
-RELEASE_TAG = "v2.1.0"
+RELEASE_TAG = "v2.1.1"
 REPO_URL = "https://github.com/m3lody-a/FeatheryOneOS.git"
 TARBALL_URL = f"https://github.com/m3lody-a/FeatheryOneOS/archive/refs/tags/{RELEASE_TAG}.tar.gz"
 
@@ -94,6 +94,22 @@ def fetch_repository(target_dir: Path, dry_run: bool, log: LogCallback) -> None:
     if is_valid_repo_dir(target_dir):
         if (target_dir / ".git").is_dir() and shutil.which("git"):
             run_cmd(["git", "-C", str(target_dir), "fetch", "--tags", "--quiet"], needs_root=False, dry_run=dry_run, log=log)
+            if not dry_run:
+                has_tag = subprocess.run(
+                    ["git", "-C", str(target_dir), "rev-parse", "--verify", "--quiet", f"refs/tags/{RELEASE_TAG}"],
+                    capture_output=True,
+                    check=False,
+                )
+                if has_tag.returncode == 0:
+                    run_cmd(
+                        ["git", "-C", str(target_dir), "checkout", "--quiet", "--force", f"refs/tags/{RELEASE_TAG}"],
+                        needs_root=False,
+                        dry_run=False,
+                        log=log,
+                    )
+                    log(f"Updated FeatheryOneOS files at {target_dir} to {RELEASE_TAG}")
+                else:
+                    log(f"Tag {RELEASE_TAG} not on remote yet; keeping existing checkout at {target_dir}")
         else:
             log(f"Using existing FeatheryOneOS files at {target_dir}")
         return
@@ -371,6 +387,19 @@ def _privilege_prefix() -> list[str]:
     return ["sudo"]
 
 
+def _augmented_env(home_dir: Path | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    hd = home_dir or Path.home()
+    extra = ["/usr/local/bin", str(hd / ".local/bin"), str(hd / ".cargo/bin")]
+    cur = env.get("PATH", "")
+    parts = [p for p in cur.split(":") if p]
+    for p in reversed(extra):
+        if p not in parts:
+            parts.insert(0, p)
+    env["PATH"] = ":".join(parts)
+    return env
+
+
 def run_cmd(cmd: list[str], *, needs_root: bool, dry_run: bool, log: LogCallback, cwd: Path | None = None) -> None:
     if needs_root and not dry_run and _ACTIVE_ROOT_SESSION is not None and os.geteuid() != 0:
         shown = " ".join(shlex.quote(c) for c in cmd)
@@ -388,6 +417,7 @@ def run_cmd(cmd: list[str], *, needs_root: bool, dry_run: bool, log: LogCallback
     proc = subprocess.Popen(
         full_cmd,
         cwd=str(cwd) if cwd else None,
+        env=_augmented_env(),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -677,8 +707,10 @@ def _install_desktop_profile(
             default_wp = wp_dst / "featheryone-default.png"
             scheme_tool = home_dir / ".local/bin/caelestia-scheme-from-waywallen"
             if default_wp.is_file() and scheme_tool.is_file():
+                tool_env = _augmented_env(home_dir)
                 res = subprocess.run(
                     [str(scheme_tool), "--image", str(default_wp)],
+                    env=tool_env,
                     capture_output=True,
                     text=True,
                     check=False,
@@ -688,7 +720,7 @@ def _install_desktop_profile(
                     for helper in ("caelestia-hypr-theme", "kitty-theme-sync", "caelestia-kde-theme"):
                         hp = home_dir / ".local/bin" / helper
                         if hp.is_file():
-                            subprocess.run([str(hp)], capture_output=True, check=False)
+                            subprocess.run([str(hp)], env=tool_env, capture_output=True, check=False)
                 else:
                     log(f"Initial palette derivation skipped ({res.stderr.strip() or 'caelestia not ready yet'}).")
 
@@ -713,7 +745,11 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
     # 1. RPM Fusion on standard Fedora when needed
     if needs_rpmfusion(cfg):
-        fed_ver = cfg.fedora_version or "$(rpm -E %fedora)"
+        fed_ver = cfg.fedora_version
+        if not fed_ver and shutil.which("rpm"):
+            rpm_res = subprocess.run(["rpm", "-E", "%fedora"], capture_output=True, text=True, check=False)
+            fed_ver = rpm_res.stdout.strip()
+        fed_ver = fed_ver or "44"
         free_url = f"https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-{fed_ver}.noarch.rpm"
         nonfree_url = f"https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-{fed_ver}.noarch.rpm"
         title = tr.t("sum_plan_rpmfusion")
@@ -740,13 +776,24 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         def _do_pkgs(dry: bool, log: LogCallback) -> None:
             install_pkgs = list(pkgs)
-            if family == "arch" and not dry and any(p.startswith("lib32-") for p in install_pkgs):
-                if not check_arch_multilib():
+            if family == "arch" and not dry:
+                if any(p.startswith("lib32-") for p in install_pkgs) and not check_arch_multilib():
                     log(
                         "Warning: [multilib] is disabled in /etc/pacman.conf; skipping lib32-* packages. "
                         "Enable [multilib] in /etc/pacman.conf to install 32-bit Vulkan/OpenGL libraries."
                     )
                     install_pkgs = [p for p in install_pkgs if not p.startswith("lib32-")]
+                # Avoid pacman conflicts with already-installed alternative providers.
+                if "rust" in install_pkgs:
+                    if subprocess.run(["pacman", "-Qq", "rustup"], capture_output=True, check=False).returncode == 0:
+                        log("rustup is already installed; skipping conflicting 'rust' package.")
+                        install_pkgs = [p for p in install_pkgs if p != "rust"]
+                if "power-profiles-daemon" in install_pkgs:
+                    for alt in ("tuned-ppd", "tlp"):
+                        if subprocess.run(["pacman", "-Qq", alt], capture_output=True, check=False).returncode == 0:
+                            log(f"{alt} is already installed; skipping conflicting 'power-profiles-daemon' package.")
+                            install_pkgs = [p for p in install_pkgs if p != "power-profiles-daemon"]
+                            break
             if family == "debian" and not dry:
                 cmds_all = build_install_commands(family, install_pkgs)
                 # Run dpkg --add-architecture and apt-get update first, then filter optional packages with no candidate
@@ -1070,22 +1117,29 @@ def execute_plan(
     needs_any_root = any(step.needs_root for step in actions)
     if not dry_run and needs_any_root and os.geteuid() != 0:
         nopass = subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode == 0
-        if not nopass:
-            if sys.stdin.isatty():
-                on_log("Requesting administrator privileges once via sudo...")
-                subprocess.run(["sudo", "-v"], check=True)
+        if nopass:
+            # Refresh cached sudo credentials in the background so long source builds do not expire mid-run.
+            def _keepalive_cached() -> None:
+                while not stop_keepalive.wait(45.0):
+                    subprocess.run(["sudo", "-n", "-v"], capture_output=True, check=False)
 
-                def _keepalive() -> None:
-                    while not stop_keepalive.wait(45.0):
-                        subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False)
+            keepalive_thread = threading.Thread(target=_keepalive_cached, daemon=True)
+            keepalive_thread.start()
+        elif sys.stdin.isatty():
+            on_log("Requesting administrator privileges once via sudo...")
+            subprocess.run(["sudo", "-v"], check=True)
 
-                keepalive_thread = threading.Thread(target=_keepalive, daemon=True)
-                keepalive_thread.start()
-            elif shutil.which("pkexec"):
-                on_log("Requesting administrator privileges once via pkexec...")
-                root_session = _PkexecRootSession()
-                root_session.start()
-                _ACTIVE_ROOT_SESSION = root_session
+            def _keepalive() -> None:
+                while not stop_keepalive.wait(45.0):
+                    subprocess.run(["sudo", "-n", "-v"], capture_output=True, check=False)
+
+            keepalive_thread = threading.Thread(target=_keepalive, daemon=True)
+            keepalive_thread.start()
+        elif shutil.which("pkexec"):
+            on_log("Requesting administrator privileges once via pkexec...")
+            root_session = _PkexecRootSession()
+            root_session.start()
+            _ACTIVE_ROOT_SESSION = root_session
 
     try:
         for idx, step in enumerate(actions, start=1):

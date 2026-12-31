@@ -123,7 +123,7 @@ def build_install_commands(family: str, pkgs: list[str]) -> list[list[str]]:
     if family == "fedora":
         return [["dnf", "install", "-y", _dnf_skip_flag(), *pkgs]]
     if family == "arch":
-        return [["pacman", "-Sy", "--needed", "--noconfirm", *pkgs]]
+        return [["pacman", "-Syu", "--needed", "--noconfirm", *pkgs]]
     if family == "debian":
         cmds: list[list[str]] = []
         if any(p.endswith(":i386") for p in pkgs):

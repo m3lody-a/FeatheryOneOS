@@ -8,7 +8,7 @@ from typing import Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 from installer.catalog import SetupConfig  # noqa: E402
 from installer.cli import format_distro_summary  # noqa: E402
@@ -480,7 +480,12 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.progress_bar = Gtk.ProgressBar(show_text=True)
         box.append(self.progress_bar)
 
-        self.status_lbl = Gtk.Label(xalign=0.0, wrap=True)
+        self.status_lbl = Gtk.Label(
+            xalign=0.0,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD_CHAR,
+            max_width_chars=80,
+        )
         box.append(self.status_lbl)
 
         box.append(self._make_section_label("sum_log_header"))
@@ -726,8 +731,9 @@ class WizardWindow(Gtk.ApplicationWindow):
             self._status_key = "sum_status_done_dry" if dry_run else "sum_status_done_real"
             self._status_kwargs = {}
         else:
+            short_err = err_msg if len(err_msg) <= 140 else f"{err_msg[:137]}..."
             self._status_key = "sum_status_failed"
-            self._status_kwargs = {"idx": failed_idx, "total": total, "error": err_msg}
+            self._status_kwargs = {"idx": failed_idx, "total": total, "error": short_err}
         self.status_lbl.set_text(self.tr.t(self._status_key, **self._status_kwargs))
         return False
 

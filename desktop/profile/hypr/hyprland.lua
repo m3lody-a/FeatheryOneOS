@@ -243,7 +243,7 @@ pcall(dofile, (os.getenv("XDG_STATE_HOME") or (os.getenv("HOME") .. "/.local/sta
 
 hl.on("hyprland.start", function()
     hl.exec_cmd("sh -c 'command -v xrandr >/dev/null && mon=$(hypr-monitor main 2>/dev/null) && [ -n \"$mon\" ] && xrandr --output \"$mon\" --primary'")
-    hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID HYPRLAND_INSTANCE_SIGNATURE")
+    hl.exec_cmd("dbus-update-activation-environment --systemd PATH WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID HYPRLAND_INSTANCE_SIGNATURE")
     hl.exec_cmd("systemctl --user start hyprland-session.target")
     hl.exec_cmd("sh -c '[ -x \"$HOME/.local/bin/glass\" ] && \"$HOME/.local/bin/glass\" apply'")
     hl.exec_cmd("~/.local/bin/feathery-polkit-agent")

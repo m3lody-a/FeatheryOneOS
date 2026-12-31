@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import subprocess
 import sys
@@ -165,6 +166,50 @@ def select(lock: dict, names: list[str], *, include_all: bool = False) -> list[d
     return [c for c in comps if c["name"] in names]
 
 
+def _invoking_user() -> pwd.struct_passwd | None:
+    """When running as root via sudo/pkexec, return the original user's passwd entry."""
+    if os.geteuid() != 0:
+        return None
+    ident = os.environ.get("SUDO_USER") or os.environ.get("PKEXEC_UID")
+    if not ident:
+        return None
+    try:
+        pw = pwd.getpwuid(int(ident)) if ident.isdigit() else pwd.getpwnam(ident)
+    except (KeyError, ValueError):
+        return None
+    return pw if pw.pw_uid != 0 else None
+
+
+def _chown_to_invoking_user(path: Path) -> None:
+    """Restore ownership of files created inside a user's HOME when build.py ran as root."""
+    pw = _invoking_user()
+    if pw is None or not path.exists():
+        return
+    try:
+        home_real = Path(pw.pw_dir).resolve()
+        path_real = path.resolve()
+        if path_real != home_real and home_real not in path_real.parents:
+            return
+    except OSError:
+        return
+    uid, gid = pw.pw_uid, pw.pw_gid
+    for root, dirs, files in os.walk(path, followlinks=False):
+        try:
+            os.lchown(root, uid, gid)
+        except OSError:
+            pass
+        for name in dirs:
+            try:
+                os.lchown(os.path.join(root, name), uid, gid)
+            except OSError:
+                pass
+        for name in files:
+            try:
+                os.lchown(os.path.join(root, name), uid, gid)
+            except OSError:
+                pass
+
+
 def _sudo_prefix() -> list[str]:
     if os.geteuid() == 0:
         return []
@@ -240,7 +285,10 @@ def check_installed(c: dict) -> tuple[bool, str]:
                 env=ENV,
             ).stdout.strip() or "missing"
             return r.returncode == 0, f"pkg-config {chk['pkgconfig']} = {mod} (min {chk['min_version']})"
-        r = subprocess.run(["pkg-config", "--modversion", chk["pkgconfig"]], capture_output=True, text=True, env=ENV)
+        local_pc_env = dict(ENV)
+        local_pc_env["PKG_CONFIG_LIBDIR"] = "/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig"
+        local_pc_env["PKG_CONFIG_PATH"] = ""
+        r = subprocess.run(["pkg-config", "--modversion", chk["pkgconfig"]], capture_output=True, text=True, env=local_pc_env)
         got = r.stdout.strip() or "missing"
         return got == chk["version"], f"pkg-config {chk['pkgconfig']} = {got} (expected {chk['version']})"
     if "command" in chk:
@@ -376,7 +424,13 @@ def steps(c: dict, wt: Path, jobs: int, destdir: str | None, install: bool) -> l
     out: list[tuple[list, dict]] = []
     btype = c["build"]
     if btype == "cmake":
-        out.append((["cmake", "-S", wt, "-B", b, "-G", "Ninja", *c["args"]], {}))
+        cmake_args = list(c["args"])
+        if any(a == "-DCMAKE_INSTALL_PREFIX=/usr/local" for a in cmake_args):
+            if not any(a.startswith("-DCMAKE_INSTALL_RPATH=") for a in cmake_args):
+                cmake_args.append("-DCMAKE_INSTALL_RPATH=/usr/local/lib64:/usr/local/lib")
+            if not any(a.startswith("-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=") for a in cmake_args):
+                cmake_args.append("-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=TRUE")
+        out.append((["cmake", "-S", wt, "-B", b, "-G", "Ninja", *cmake_args], {}))
         out.append((["cmake", "--build", b, "--parallel", str(jobs)], {}))
         if destdir or install:
             out.append((["cmake", "--install", b], {"sudo": sudo, "env": {"DESTDIR": destdir} if destdir else {}}))
@@ -399,15 +453,30 @@ def steps(c: dict, wt: Path, jobs: int, destdir: str | None, install: bool) -> l
             )
     elif btype == "pipx":
         if install and not destdir:
-            orig_user = os.environ.get("SUDO_USER") or os.environ.get("PKEXEC_UID")
-            if os.geteuid() == 0 and orig_user:
-                import pwd
-
-                try:
-                    pw = pwd.getpwuid(int(orig_user)) if orig_user.isdigit() else pwd.getpwnam(orig_user)
-                    out.append((["sudo", "-u", pw.pw_name, "-H", "pipx", "install", "--force", str(wt)], {"sudo": False}))
-                except (KeyError, ValueError):
-                    out.append((["pipx", "install", "--force", str(wt)], {"sudo": False}))
+            pw = _invoking_user()
+            if pw is not None:
+                user_path = f"/usr/local/bin:{pw.pw_dir}/.local/bin:{ENV.get('PATH', '/usr/bin:/bin')}"
+                if shutil.which("runuser"):
+                    out.append(
+                        (
+                            [
+                                "runuser",
+                                "-u",
+                                pw.pw_name,
+                                "--",
+                                "env",
+                                f"HOME={pw.pw_dir}",
+                                f"PATH={user_path}",
+                                "pipx",
+                                "install",
+                                "--force",
+                                str(wt),
+                            ],
+                            {"sudo": False, "chown_wt": True},
+                        )
+                    )
+                else:
+                    out.append((["sudo", "-u", pw.pw_name, "-H", "pipx", "install", "--force", str(wt)], {"sudo": False, "chown_wt": True}))
             else:
                 out.append((["pipx", "install", "--force", str(wt)], {"sudo": False}))
     elif btype == "appimage":
@@ -447,11 +516,22 @@ def ensure_local_system_integration(destdir: str | None = None) -> None:
         run_step(["ldconfig"], {"sudo": True}, None)
 
     exec_bin = "/usr/local/bin/start-hyprland" if Path("/usr/local/bin/start-hyprland").exists() else "/usr/local/bin/Hyprland"
+    session_wrapper = (
+        "#!/bin/sh\n"
+        'export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"\n'
+        f'exec "{exec_bin}" "$@"\n'
+    )
+    wrapper_path = f"{prefix}/usr/local/bin/featheryone-session"
+    run_step(
+        ["install", "-D", "-m755", "/dev/stdin", wrapper_path],
+        {"sudo": sudo, "stdin": session_wrapper},
+        None,
+    )
     session_entry = (
         "[Desktop Entry]\n"
         "Name=FeatheryOne (Hyprland)\n"
         "Comment=FeatheryOne desktop session on Hyprland\n"
-        f"Exec={exec_bin}\n"
+        "Exec=/usr/local/bin/featheryone-session\n"
         "Type=Application\n"
         "DesktopNames=Hyprland\n"
         "Keywords=tiling;wayland;compositor;\n"
@@ -477,6 +557,7 @@ def _sync_user_shell_config(c: dict) -> None:
         shutil.copytree(src, dst, dirs_exist_ok=True)
     elif not dst.exists():
         shutil.copytree(src, dst)
+    _chown_to_invoking_user(dst)
     print(f"  synced patched shell config -> {dst}", flush=True)
 
 
@@ -523,30 +604,35 @@ def cmd_build(
     if install:
         ensure_local_system_integration(destdir=None)
 
-    for c in todo:
-        if skip_installed and install:
-            already, msg = check_installed(c)
-            if already:
-                print(f"\n######## {c['name']} {c.get('ref', '')} (already satisfied: {msg}, skipping)", flush=True)
+    try:
+        for c in todo:
+            if skip_installed and install:
+                already, msg = check_installed(c)
+                if already:
+                    print(f"\n######## {c['name']} {c.get('ref', '')} (already satisfied: {msg}, skipping)", flush=True)
+                    _sync_user_shell_config(c)
+                    continue
+            print(f"\n######## {c['name']} {c.get('ref', '')}", flush=True)
+            wt = prepare_source(c)
+            cwd = wt if wt.is_dir() else WORK_BASE
+            for cmd, opt in steps(c, wt, jobs, destdir, install):
+                if opt.get("chown_wt"):
+                    _chown_to_invoking_user(wt)
+                run_step(cmd, opt, cwd)
+            if install:
+                if c["build"] in ("cmake", "meson", "lua-make"):
+                    run_step(["ldconfig"], {"sudo": True}, None)
                 _sync_user_shell_config(c)
-                continue
-        print(f"\n######## {c['name']} {c.get('ref', '')}", flush=True)
-        wt = prepare_source(c)
-        cwd = wt if wt.is_dir() else WORK_BASE
-        for cmd, opt in steps(c, wt, jobs, destdir, install):
-            run_step(cmd, opt, cwd)
-        if install:
-            if c["build"] in ("cmake", "meson", "lua-make"):
-                run_step(["ldconfig"], {"sudo": True}, None)
-            _sync_user_shell_config(c)
-            ok, msg = check_installed(c)
-            print(f"  check: {'ok' if ok else 'FAILED'}: {msg}", flush=True)
-            if not ok:
-                raise SystemExit(f"Verification failed after building {c['name']}: {msg}")
+                ok, msg = check_installed(c)
+                print(f"  check: {'ok' if ok else 'FAILED'}: {msg}", flush=True)
+                if not ok:
+                    raise SystemExit(f"Verification failed after building {c['name']}: {msg}")
 
-    if install:
-        ensure_local_system_integration(destdir=None)
-        print("\nDone.", flush=True)
+        if install:
+            ensure_local_system_integration(destdir=None)
+            print("\nDone.", flush=True)
+    finally:
+        _chown_to_invoking_user(WORK_BASE)
     return 0
 
 
