@@ -1,4 +1,4 @@
-"""Interactive terminal fallback wizard (runs over SSH/TTY or when --cli is passed)."""
+"""Interactive and non-interactive terminal wizard (SSH/TTY or --cli)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,6 +6,7 @@ import sys
 
 from installer.catalog import SetupConfig
 from installer.detect import SystemProfile, detect_system
+from installer.distro import SUPPORTED_FAMILIES
 from installer.executor import build_plan, execute_plan
 from installer.i18n import Translator
 
@@ -69,8 +70,12 @@ def _ask_choice(prompt: str, options: list[tuple[str, str]], current: str, tr: T
 def format_distro_summary(profile: SystemProfile, tr: Translator) -> str:
     if profile.distro_id == "nobara":
         return tr.t("hw_distro_nobara")
-    if profile.distro_id == "fedora":
+    if profile.distro_id == "fedora" or profile.distro_family == "fedora":
         return tr.t("hw_distro_fedora")
+    if profile.distro_family == "arch":
+        return tr.t("hw_distro_arch", name=profile.distro_name)
+    if profile.distro_family == "debian":
+        return tr.t("hw_distro_debian", name=profile.distro_name)
     return tr.t("hw_distro_other", name=profile.distro_name)
 
 
@@ -80,10 +85,13 @@ def run_cli_wizard(
     lang: str = "en",
     force_dry_run: bool = False,
     non_interactive: bool = False,
+    profile_preset: str | None = None,
 ) -> int:
     tr = Translator(lang)
     profile = detect_system()
     cfg = SetupConfig.from_profile(profile)
+    if profile_preset:
+        cfg.apply_profile(profile_preset)
     if force_dry_run:
         cfg.dry_run = True
 
@@ -98,6 +106,10 @@ def run_cli_wizard(
         print(f"{tr.t('hw_mon_detected_list')}: {'; '.join(m.summary() for m in profile.monitors)}")
     else:
         print(tr.t("hw_mon_none"))
+
+    if cfg.effective_family() not in SUPPORTED_FAMILIES:
+        print(f"\nERROR: {tr.t('err_unsupported_distro', name=profile.distro_name)}", file=sys.stderr)
+        return 2
 
     if not non_interactive:
         print(f"\n{tr.t('cli_lang_hint')}")
@@ -150,13 +162,21 @@ def run_cli_wizard(
         cfg.install_gaming_utils = _ask_bool(tr.t("drv_gaming_utils"), cfg.install_gaming_utils, tr)
 
         print(f"\n--- {tr.t('step_3_title')} ---")
+        cfg.install_hyprland_stack = _ask_bool(tr.t("desk_hyprland"), cfg.install_hyprland_stack, tr)
+        cfg.install_caelestia_shell = _ask_bool(tr.t("desk_caelestia"), cfg.install_caelestia_shell, tr)
+        cfg.install_waywallen = _ask_bool(tr.t("desk_waywallen"), cfg.install_waywallen, tr)
+        cfg.install_kitty_config = _ask_bool(tr.t("desk_kitty"), cfg.install_kitty_config, tr)
+        cfg.install_app_theme_sync = _ask_bool(tr.t("desk_app_sync"), cfg.install_app_theme_sync, tr)
+        cfg.install_desktop_scripts = _ask_bool(tr.t("desk_scripts"), cfg.install_desktop_scripts, tr)
+        cfg.install_default_wallpaper = _ask_bool(tr.t("desk_wallpaper"), cfg.install_default_wallpaper, tr)
+
+        print(f"\n--- {tr.t('step_4_title')} ---")
         cfg.install_desktop_tools = _ask_bool(tr.t("pref_mod_desktop"), cfg.install_desktop_tools, tr)
-        if cfg.root_fstype != "btrfs":
+        if cfg.root_fstype != "btrfs" or cfg.effective_family() != "fedora":
             print(f"  (!) {tr.t('pref_mod_snapshots_warn')}")
         cfg.install_snapshots = _ask_bool(tr.t("pref_mod_snapshots"), cfg.install_snapshots, tr)
         cfg.install_game_monitor = _ask_bool(tr.t("pref_mod_gamemon"), cfg.install_game_monitor, tr)
         cfg.install_core_shadow = _ask_bool(tr.t("pref_mod_core"), cfg.install_core_shadow, tr)
-        cfg.build_hyprland_source = _ask_bool(tr.t("pref_mod_hyprbuild"), cfg.build_hyprland_source, tr)
 
         cfg.browser = _ask_choice(
             tr.t("pref_browser_label"),
@@ -197,7 +217,7 @@ def run_cli_wizard(
 
     while True:
         plan = build_plan(cfg, tr, repo_dir)
-        print(f"\n--- {tr.t('step_4_title')} ---")
+        print(f"\n--- {tr.t('step_5_title')} ---")
         print(f"{tr.t('sum_plan_header')} ({'DRY-RUN' if cfg.dry_run else 'LIVE'}):")
         if not plan:
             print(f"  - {tr.t('sum_plan_nothing')}")
@@ -227,10 +247,10 @@ def run_cli_wizard(
     def _on_progress(idx: int, total: int, title: str) -> None:
         if total > 0:
             pct = int((idx - 1) * 100 / total)
-            print(f"[{pct:3d}%] {tr.t('sum_status_running', idx=idx, total=total, title=title)}")
+            print(f"[{pct:3d}%] {tr.t('sum_status_running', idx=idx, total=total, title=title)}", flush=True)
 
     try:
-        execute_plan(plan, dry_run=cfg.dry_run, on_log=lambda line: print(f"  {line}"), on_progress=_on_progress)
+        execute_plan(plan, dry_run=cfg.dry_run, on_log=lambda line: print(f"  {line}", flush=True), on_progress=_on_progress)
     except Exception as exc:
         print(tr.t("sum_status_failed", idx="?", total=len(plan), error=str(exc)), file=sys.stderr)
         return 1

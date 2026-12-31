@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Print AMDGPU usage or VRAM bar formatted to match fastfetch bars.
+# Usage:
+#   fastfetch-gpu [usage|uso|vram]
+#   fastfetch-gpu <pci-device-id> [usage|uso|vram]
+set -u
+
+ID=""
+MODE="vram"
+case "${1:-}" in
+    ""|vram|uso|usage)
+        MODE="${1:-vram}"
+        ;;
+    *)
+        ID="$1"
+        MODE="${2:-vram}"
+        ;;
+esac
+
+BAR_WIDTH=12
+GIB=$((1 << 30))
+MIB=$((1 << 20))
+
+fmt_size() {
+    local b=$2 unit=$GIB suffix=GiB
+    (( b < GIB )) && unit=$MIB suffix=MiB
+    local scaled=$(( (b * 100 + unit / 2) / unit ))
+    printf -v "$1" '%d.%02d %s' $((scaled / 100)) $((scaled % 100)) "$suffix"
+}
+
+fmt_bar() {
+    local filled=$(( ($2 * BAR_WIDTH + 50) / 100 )) a b
+    (( filled > BAR_WIDTH )) && filled=$BAR_WIDTH
+    (( filled < 0 )) && filled=0
+    printf -v a '%*s' "$filled" ''
+    printf -v b '%*s' $((BAR_WIDTH - filled)) ''
+    printf -v "$1" '\e[36m%s\e[90m%s\e[m\e[97m' "${a// /━}" "${b// /━}"
+}
+
+for card in /sys/class/drm/card[0-9]*; do
+    [[ -d "$card" ]] || continue
+    [[ "$card" == *-* ]] && continue
+    dev="$card/device"
+    if [[ -n "$ID" ]]; then
+        [[ -r "$dev/device" ]] || continue
+        [[ "$(<"$dev/device")" == "$ID" ]] || continue
+    else
+        [[ -r "$dev/gpu_busy_percent" || -r "$dev/mem_info_vram_total" ]] || continue
+    fi
+
+    case "$MODE" in
+        uso|usage)
+            [[ -r "$dev/gpu_busy_percent" ]] || continue
+            pct=$(<"$dev/gpu_busy_percent") || exit 0
+            fmt_bar bar "$pct"
+            temp=""
+            for h in "$dev"/hwmon/hwmon*/temp1_input; do
+                if [[ -r "$h" ]]; then
+                    temp=$(<"$h")
+                    temp=" | $((temp / 1000))C"
+                    break
+                fi
+            done
+            printf '%s %d%%%s\n' "$bar" "$pct" "$temp"
+            exit 0
+            ;;
+        vram)
+            [[ -r "$dev/mem_info_vram_used" && -r "$dev/mem_info_vram_total" ]] || continue
+            used=$(<"$dev/mem_info_vram_used")
+            total=$(<"$dev/mem_info_vram_total")
+            (( total > 0 )) || exit 0
+            pct=$(( (used * 100 + total / 2) / total ))
+            fmt_bar bar "$pct"
+            fmt_size used_txt "$used"
+            fmt_size total_txt "$total"
+            printf '%s %s / %s (%d%%)\n' "$bar" "$used_txt" "$total_txt" "$pct"
+            exit 0
+            ;;
+        *)
+            echo "fastfetch-gpu: invalid mode '$MODE' (expected usage or vram)" >&2
+            exit 2
+            ;;
+    esac
+done
+
+exit 0

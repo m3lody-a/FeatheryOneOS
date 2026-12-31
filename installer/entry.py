@@ -8,7 +8,7 @@ import shutil
 import sys
 
 from installer.cli import run_cli_wizard
-from installer.executor import is_valid_repo_dir
+from installer.executor import is_valid_repo_dir, restore_backup
 from installer.i18n import Translator
 
 
@@ -88,20 +88,53 @@ def main(argv: list[str] | None = None, default_dir: Path | None = None) -> int:
         help="Run the interactive terminal wizard instead of the GTK 4 window",
     )
     parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Accept defaults and execute without interactive prompts (implies --cli)",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("full", "minimal"),
+        default=None,
+        help="Preset profile for non-interactive or CLI runs (full or minimal)",
+    )
+    parser.add_argument(
         "--non-interactive",
         action="store_true",
-        help="Run in terminal mode using auto-detected defaults without prompting (useful with --dry-run)",
+        help="Alias for --cli --yes (run using auto-detected defaults without prompting)",
+    )
+    parser.add_argument(
+        "--restore",
+        nargs="?",
+        const="latest",
+        default=None,
+        metavar="TIMESTAMP",
+        help="Restore backed-up configs from ~/.local/share/featheryone/backup-<TIMESTAMP> (default: latest)",
     )
     args = parser.parse_args(raw_argv)
     tr = Translator(args.lang)
-    repo_dir = resolve_launch_dir(default_dir)
 
-    if args.cli or args.non_interactive:
+    if args.restore is not None:
+        ok, chosen, avail = restore_backup(args.restore)
+        if not ok:
+            if not avail:
+                print(tr.t("restore_none"), file=sys.stderr)
+            else:
+                print(tr.t("restore_not_found", ts=args.restore, avail=", ".join(avail)), file=sys.stderr)
+            return 1
+        print(tr.t("restore_done", path=str(chosen)))
+        return 0
+
+    repo_dir = resolve_launch_dir(default_dir)
+    non_interactive = bool(args.non_interactive or args.yes)
+
+    if args.cli or non_interactive:
         return run_cli_wizard(
             repo_dir,
             lang=tr.lang,
             force_dry_run=args.dry_run,
-            non_interactive=args.non_interactive,
+            non_interactive=non_interactive,
+            profile_preset=args.profile,
         )
 
     if not _can_start_gtk():
@@ -112,6 +145,7 @@ def main(argv: list[str] | None = None, default_dir: Path | None = None) -> int:
             lang=tr.lang,
             force_dry_run=args.dry_run,
             non_interactive=False,
+            profile_preset=args.profile,
         )
 
     from installer.ui import run_gtk_wizard

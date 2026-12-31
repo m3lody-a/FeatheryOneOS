@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Locate and launch an installed Polkit authentication agent across distros.
+set -euo pipefail
+
+candidates=(
+    /usr/libexec/kf6/polkit-kde-authentication-agent-1
+    /usr/lib/polkit-kde-authentication-agent-1
+    /usr/lib/x86_64-linux-gnu/libexec/polkit-kde-authentication-agent-1
+    /usr/lib/aarch64-linux-gnu/libexec/polkit-kde-authentication-agent-1
+    /usr/libexec/hyprpolkitagent
+    /usr/lib/hyprpolkitagent
+    /usr/libexec/polkit-gnome-authentication-agent-1
+    /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
+    /usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1
+    /usr/libexec/lxqt-policykit-agent
+    /usr/bin/lxqt-policykit-agent
+    /usr/libexec/polkit-mate-authentication-agent-1
+)
+
+for agent in "${candidates[@]}"; do
+    if [[ -x "$agent" ]]; then
+        exec "$agent" "$@"
+    fi
+done
+
+echo "feathery-polkit-agent: no polkit authentication agent installed"
+exit 0

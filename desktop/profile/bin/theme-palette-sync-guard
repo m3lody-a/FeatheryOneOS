@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Guard used by theme-palette-sync.service (rerun.conf drop-in).
+# Records scheme.json mtime before sync scripts run and schedules a follow-up
+# run 1 second later if the palette changed while syncs were in flight.
+set -euo pipefail
+
+scheme="${XDG_STATE_HOME:-$HOME/.local/state}/caelestia/scheme.json"
+mark="${XDG_RUNTIME_DIR:-/tmp}/theme-palette-sync.version"
+
+version() {
+    stat -c %y "$scheme" 2>/dev/null || echo missing
+}
+
+case "${1:-}" in
+    begin)
+        version > "$mark"
+        ;;
+    end)
+        if [[ "$(version)" != "$(cat "$mark" 2>/dev/null || true)" ]]; then
+            echo "theme-palette-sync-guard: scheme.json changed during sync; scheduling follow-up run"
+            systemd-run --user --quiet --on-active=1s --timer-property=AccuracySec=100ms \
+                systemctl --user start theme-palette-sync.service || true
+        fi
+        ;;
+    *)
+        echo "Usage: theme-palette-sync-guard <begin|end>" >&2
+        exit 2
+        ;;
+esac

@@ -1,0 +1,740 @@
+{
+  "core_base": {
+    "fedora": [
+      "python3",
+      "jq",
+      "rsync",
+      "git",
+      "curl",
+      "tar",
+      "unzip",
+      "pipx",
+      "sqlite",
+      "socat",
+      "xdg-utils",
+      "libnotify"
+    ],
+    "arch": [
+      "python",
+      "jq",
+      "rsync",
+      "git",
+      "curl",
+      "tar",
+      "unzip",
+      "python-pipx",
+      "sqlite",
+      "socat",
+      "xdg-utils",
+      "libnotify"
+    ],
+    "debian": [
+      "python3",
+      "python3-venv",
+      "jq",
+      "rsync",
+      "git",
+      "curl",
+      "tar",
+      "unzip",
+      "pipx",
+      "sqlite3",
+      "socat",
+      "xdg-utils",
+      "libnotify-bin"
+    ]
+  },
+  "gtk4_python": {
+    "fedora": [
+      "python3-gobject",
+      "gtk4"
+    ],
+    "arch": [
+      "python-gobject",
+      "gtk4"
+    ],
+    "debian": [
+      "python3-gi",
+      "gir1.2-gtk-4.0"
+    ]
+  },
+  "desktop_runtime": {
+    "fedora": [
+      "kitty",
+      "ffmpeg-free",
+      "ImageMagick",
+      "fuse",
+      "fuse-libs",
+      "wl-clipboard",
+      "cliphist",
+      "grim",
+      "slurp",
+      "swappy",
+      "brightnessctl",
+      "ddcutil",
+      "playerctl",
+      "pavucontrol-qt",
+      "polkit-kde",
+      "breeze-icon-theme",
+      "breeze-cursor-theme",
+      "breeze-gtk-gtk3",
+      "breeze-gtk-gtk4",
+      "xdg-desktop-portal",
+      "xdg-desktop-portal-gtk",
+      "xorg-x11-server-Xwayland",
+      "power-profiles-daemon",
+      "fish",
+      "google-noto-sans-fonts",
+      "qt6-qtimageformats",
+      "qt6-qtwayland",
+      "qt6-qtsvg",
+      "qt6-qtmultimedia",
+      "qt6-qt5compat"
+    ],
+    "nobara": [
+      "kitty",
+      "ffmpeg",
+      "ImageMagick",
+      "fuse",
+      "fuse-libs",
+      "wl-clipboard",
+      "cliphist",
+      "grim",
+      "slurp",
+      "swappy",
+      "brightnessctl",
+      "ddcutil",
+      "playerctl",
+      "pavucontrol-qt",
+      "polkit-kde",
+      "breeze-icon-theme",
+      "breeze-cursor-theme",
+      "breeze-gtk-gtk3",
+      "breeze-gtk-gtk4",
+      "xdg-desktop-portal",
+      "xdg-desktop-portal-gtk",
+      "xorg-x11-server-Xwayland",
+      "power-profiles-daemon",
+      "fish",
+      "google-noto-sans-fonts",
+      "qt6-qtimageformats",
+      "qt6-qtwayland",
+      "qt6-qtsvg",
+      "qt6-qtmultimedia",
+      "qt6-qt5compat"
+    ],
+    "arch": [
+      "kitty",
+      "ffmpeg",
+      "imagemagick",
+      "fuse2",
+      "wl-clipboard",
+      "cliphist",
+      "grim",
+      "slurp",
+      "swappy",
+      "brightnessctl",
+      "ddcutil",
+      "playerctl",
+      "pavucontrol-qt",
+      "polkit-kde-agent",
+      "breeze-icons",
+      "breeze",
+      "breeze-gtk",
+      "xdg-desktop-portal",
+      "xdg-desktop-portal-gtk",
+      "xorg-xwayland",
+      "power-profiles-daemon",
+      "fish",
+      "noto-fonts",
+      "ttf-cascadia-code-nerd",
+      "qt6-imageformats",
+      "qt6-wayland",
+      "qt6-svg",
+      "qt6-multimedia",
+      "qt6-5compat"
+    ],
+    "debian": [
+      "kitty",
+      "ffmpeg",
+      "imagemagick",
+      "libfuse2t64",
+      "wl-clipboard",
+      "grim",
+      "slurp",
+      "swappy",
+      "brightnessctl",
+      "ddcutil",
+      "playerctl",
+      "pavucontrol-qt",
+      "polkit-kde-agent-1",
+      "breeze-icon-theme",
+      "breeze-cursor-theme",
+      "breeze-gtk-theme",
+      "xdg-desktop-portal",
+      "xdg-desktop-portal-gtk",
+      "xwayland",
+      "power-profiles-daemon",
+      "fish",
+      "fonts-noto-core",
+      "qt6-image-formats-plugins",
+      "qt6-wayland",
+      "qt6-svg-plugins",
+      "qml6-module-qtquick",
+      "qml6-module-qtquick-controls",
+      "qml6-module-qtquick-layouts",
+      "qml6-module-qtquick-effects",
+      "qml6-module-qtmultimedia"
+    ]
+  },
+  "build_toolchain": {
+    "fedora": [
+      "gcc",
+      "gcc-c++",
+      "cmake",
+      "ninja-build",
+      "meson",
+      "pkgconf-pkg-config",
+      "make",
+      "autoconf",
+      "automake",
+      "libtool",
+      "gettext-devel"
+    ],
+    "arch": [
+      "base-devel",
+      "gcc",
+      "cmake",
+      "ninja",
+      "meson",
+      "pkgconf",
+      "gettext"
+    ],
+    "debian": [
+      "build-essential",
+      "g++",
+      "cmake",
+      "ninja-build",
+      "meson",
+      "pkg-config",
+      "autoconf",
+      "automake",
+      "libtool",
+      "gettext"
+    ]
+  },
+  "build_hyprland": {
+    "fedora": [
+      "pugixml-devel",
+      "pixman-devel",
+      "libzip-devel",
+      "cairo-devel",
+      "librsvg2-devel",
+      "tomlplusplus-devel",
+      "pango-devel",
+      "libjpeg-turbo-devel",
+      "libwebp-devel",
+      "file-devel",
+      "libpng-devel",
+      "libdrm-devel",
+      "mesa-libEGL-devel",
+      "mesa-libgbm-devel",
+      "mesa-libGL-devel",
+      "libglvnd-devel",
+      "libffi-devel",
+      "libseat-devel",
+      "libinput-devel",
+      "wayland-devel",
+      "wayland-protocols-devel",
+      "systemd-devel",
+      "libdisplay-info-devel",
+      "hwdata-devel",
+      "libxkbcommon-devel",
+      "iniparser-devel",
+      "abseil-cpp-devel",
+      "libuuid-devel",
+      "libeis-devel",
+      "glib2-devel",
+      "re2-devel",
+      "muParser-devel",
+      "lcms2-devel",
+      "libcanberra-devel",
+      "glslang-devel",
+      "vulkan-headers",
+      "vulkan-loader-devel",
+      "libxcb-devel",
+      "xcb-util-devel",
+      "xcb-util-errors-devel",
+      "xcb-util-wm-devel",
+      "xcb-util-renderutil-devel",
+      "libXcursor-devel",
+      "xorg-x11-server-Xwayland-devel",
+      "readline-devel",
+      "pipewire-devel",
+      "sdbus-cpp-devel",
+      "glaze-devel"
+    ],
+    "nobara": [
+      "pugixml-devel",
+      "pixman-devel",
+      "libzip-devel",
+      "cairo-devel",
+      "librsvg2-devel",
+      "tomlplusplus-devel",
+      "pango-devel",
+      "libjpeg-turbo-devel",
+      "libwebp-devel",
+      "file-devel",
+      "libpng-devel",
+      "libdrm-devel",
+      "mesa-libEGL-devel",
+      "mesa-libgbm-devel",
+      "mesa-libGL-devel",
+      "libglvnd-devel",
+      "libffi-devel",
+      "libseat-devel",
+      "libinput-devel",
+      "wayland-devel",
+      "wayland-protocols-devel",
+      "systemd-devel",
+      "libdisplay-info-devel",
+      "hwdata-devel",
+      "libxkbcommon-devel",
+      "iniparser-devel",
+      "abseil-cpp-devel",
+      "libuuid-devel",
+      "libeis-devel",
+      "glib2-devel",
+      "re2-devel",
+      "muParser-devel",
+      "lcms2-devel",
+      "libcanberra-devel",
+      "glslang-devel",
+      "vulkan-headers",
+      "vulkan-loader-devel",
+      "libxcb-devel",
+      "xcb-util-devel",
+      "xcb-util-errors-devel",
+      "xcb-util-wm-devel",
+      "xcb-util-renderutil-devel",
+      "libXcursor-devel",
+      "xorg-x11-server-Xwayland-devel",
+      "readline-devel",
+      "pipewire-devel",
+      "sdbus-cpp.terra-devel",
+      "glaze-devel"
+    ],
+    "arch": [
+      "pugixml",
+      "pixman",
+      "libzip",
+      "cairo",
+      "librsvg",
+      "tomlplusplus",
+      "pango",
+      "libjpeg-turbo",
+      "libwebp",
+      "file",
+      "libpng",
+      "libdrm",
+      "mesa",
+      "libglvnd",
+      "libffi",
+      "seatd",
+      "libinput",
+      "wayland",
+      "wayland-protocols",
+      "systemd-libs",
+      "libdisplay-info",
+      "hwdata",
+      "libxkbcommon",
+      "iniparser",
+      "abseil-cpp",
+      "util-linux-libs",
+      "libei",
+      "glib2",
+      "re2",
+      "muparser",
+      "lcms2",
+      "libcanberra",
+      "glslang",
+      "vulkan-headers",
+      "vulkan-icd-loader",
+      "libxcb",
+      "xcb-util",
+      "xcb-util-errors",
+      "xcb-util-wm",
+      "xcb-util-renderutil",
+      "libxcursor",
+      "readline",
+      "pipewire",
+      "sdbus-cpp"
+    ],
+    "debian": [
+      "libpugixml-dev",
+      "libpixman-1-dev",
+      "libzip-dev",
+      "libcairo2-dev",
+      "librsvg2-dev",
+      "libtomlplusplus-dev",
+      "libpango1.0-dev",
+      "libjpeg-dev",
+      "libwebp-dev",
+      "libmagic-dev",
+      "libpng-dev",
+      "libdrm-dev",
+      "libegl-dev",
+      "libgbm-dev",
+      "libgles2-mesa-dev",
+      "libgl-dev",
+      "libffi-dev",
+      "libseat-dev",
+      "libinput-dev",
+      "libwayland-dev",
+      "wayland-protocols",
+      "libudev-dev",
+      "libsystemd-dev",
+      "libdisplay-info-dev",
+      "hwdata",
+      "libxkbcommon-dev",
+      "libiniparser-dev",
+      "libabsl-dev",
+      "uuid-dev",
+      "libeis-dev",
+      "libglib2.0-dev",
+      "libre2-dev",
+      "libmuparser-dev",
+      "liblcms2-dev",
+      "libcanberra-dev",
+      "glslang-dev",
+      "glslang-tools",
+      "libvulkan-dev",
+      "libxcb1-dev",
+      "libxcb-render0-dev",
+      "libxcb-xfixes0-dev",
+      "libxcb-icccm4-dev",
+      "libxcb-composite0-dev",
+      "libxcb-res0-dev",
+      "libxcb-errors-dev",
+      "libxcursor-dev",
+      "libreadline-dev",
+      "libpipewire-0.3-dev",
+      "libspa-0.2-dev",
+      "libsdbus-c++-dev"
+    ]
+  },
+  "build_quickshell_caelestia": {
+    "fedora": [
+      "qt6-qtbase-devel",
+      "qt6-qtbase-private-devel",
+      "qt6-qtdeclarative-devel",
+      "qt6-qtshadertools-devel",
+      "qt6-qtwayland-devel",
+      "qt6-qtsvg-devel",
+      "qt6-qtmultimedia-devel",
+      "qt6-qt5compat-devel",
+      "jemalloc-devel",
+      "cli11-devel",
+      "polkit-devel",
+      "pam-devel",
+      "fftw-devel",
+      "libqalculate-devel",
+      "aubio-devel",
+      "alsa-lib-devel",
+      "pulseaudio-libs-devel",
+      "ncurses-devel",
+      "sdl2-compat-devel",
+      "portaudio-devel",
+      "iniparser-devel",
+      "pipewire-devel",
+      "lm_sensors-devel",
+      "python3-devel"
+    ],
+    "arch": [
+      "qt6-base",
+      "qt6-declarative",
+      "qt6-shadertools",
+      "qt6-wayland",
+      "qt6-svg",
+      "qt6-multimedia",
+      "qt6-5compat",
+      "jemalloc",
+      "cli11",
+      "polkit",
+      "pam",
+      "fftw",
+      "libqalculate",
+      "aubio",
+      "alsa-lib",
+      "libpulse",
+      "ncurses",
+      "sdl2-compat",
+      "portaudio",
+      "iniparser",
+      "pipewire",
+      "spirv-tools",
+      "wayland-protocols",
+      "lm_sensors"
+    ],
+    "debian": [
+      "qt6-base-dev",
+      "qt6-base-private-dev",
+      "qt6-declarative-dev",
+      "qt6-declarative-private-dev",
+      "qt6-shadertools-dev",
+      "qt6-wayland-dev",
+      "qt6-wayland-private-dev",
+      "qt6-svg-dev",
+      "qt6-multimedia-dev",
+      "qt6-5compat-dev",
+      "libjemalloc-dev",
+      "libcli11-dev",
+      "libpolkit-gobject-1-dev",
+      "libpolkit-agent-1-dev",
+      "libpam0g-dev",
+      "libfftw3-dev",
+      "libqalculate-dev",
+      "libaubio-dev",
+      "libasound2-dev",
+      "libpulse-dev",
+      "libncurses-dev",
+      "libsdl2-dev",
+      "portaudio19-dev",
+      "libiniparser-dev",
+      "libpipewire-0.3-dev",
+      "spirv-tools",
+      "libsensors-dev",
+      "python3-dev"
+    ]
+  },
+  "gpu_amd": {
+    "fedora": [
+      "mesa-dri-drivers",
+      "mesa-vulkan-drivers",
+      "vulkan-loader",
+      "vulkan-tools",
+      "mesa-va-drivers-freeworld"
+    ],
+    "nobara": [
+      "mesa-dri-drivers",
+      "mesa-vulkan-drivers",
+      "vulkan-loader",
+      "vulkan-tools",
+      "mesa-va-drivers"
+    ],
+    "arch": [
+      "mesa",
+      "vulkan-radeon",
+      "vulkan-icd-loader",
+      "vulkan-tools"
+    ],
+    "debian": [
+      "mesa-vulkan-drivers",
+      "libgl1-mesa-dri",
+      "libvulkan1",
+      "vulkan-tools"
+    ]
+  },
+  "gpu_intel": {
+    "fedora": [
+      "mesa-dri-drivers",
+      "mesa-vulkan-drivers",
+      "vulkan-loader",
+      "intel-media-driver"
+    ],
+    "arch": [
+      "mesa",
+      "vulkan-intel",
+      "vulkan-icd-loader",
+      "intel-media-driver"
+    ],
+    "debian": [
+      "mesa-vulkan-drivers",
+      "libgl1-mesa-dri",
+      "libvulkan1",
+      "intel-media-va-driver"
+    ]
+  },
+  "gpu_nvidia": {
+    "fedora": [
+      "akmod-nvidia",
+      "xorg-x11-drv-nvidia-cuda",
+      "libva-nvidia-driver"
+    ],
+    "nobara": [
+      "akmod-nvidia",
+      "nvidia-driver",
+      "nvidia-driver-cuda",
+      "libva-nvidia-driver"
+    ],
+    "arch": [],
+    "debian": []
+  },
+  "gpu_hybrid_extra": {
+    "fedora": [
+      "switcheroo-control"
+    ],
+    "arch": [
+      "switcheroo-control"
+    ],
+    "debian": [
+      "switcheroo-control"
+    ]
+  },
+  "vulkan_32": {
+    "fedora": [
+      "vulkan-loader.i686",
+      "mesa-vulkan-drivers.i686",
+      "mesa-dri-drivers.i686"
+    ],
+    "arch": [
+      "lib32-vulkan-icd-loader",
+      "lib32-mesa"
+    ],
+    "debian": [
+      "libvulkan1:i386",
+      "mesa-vulkan-drivers:i386",
+      "libgl1-mesa-dri:i386"
+    ]
+  },
+  "vulkan_32_nvidia": {
+    "fedora": [
+      "xorg-x11-drv-nvidia-libs.i686"
+    ],
+    "nobara": [
+      "nvidia-driver-libs.i686"
+    ],
+    "arch": [],
+    "debian": []
+  },
+  "gamescope": {
+    "fedora": [
+      "gamescope"
+    ],
+    "arch": [
+      "gamescope"
+    ],
+    "debian": [
+      "gamescope"
+    ]
+  },
+  "gamemode": {
+    "fedora": [
+      "gamemode",
+      "gamemode.i686"
+    ],
+    "arch": [
+      "gamemode"
+    ],
+    "debian": [
+      "gamemode"
+    ]
+  },
+  "mangohud": {
+    "fedora": [
+      "mangohud"
+    ],
+    "arch": [
+      "mangohud"
+    ],
+    "debian": [
+      "mangohud"
+    ]
+  },
+  "gaming_utils": {
+    "fedora": [
+      "steam",
+      "lutris",
+      "wine",
+      "winetricks",
+      "gpu-screen-recorder"
+    ],
+    "arch": [
+      "lutris",
+      "wine",
+      "winetricks"
+    ],
+    "debian": [
+      "lutris",
+      "wine",
+      "winetricks"
+    ]
+  },
+  "browser_firefox": {
+    "fedora": [
+      "firefox"
+    ],
+    "arch": [
+      "firefox"
+    ],
+    "debian": [
+      "firefox"
+    ]
+  },
+  "browser_chromium": {
+    "fedora": [
+      "chromium"
+    ],
+    "arch": [
+      "chromium"
+    ],
+    "debian": [
+      "chromium"
+    ]
+  },
+  "extra_cli": {
+    "fedora": [
+      "fastfetch",
+      "btop",
+      "restic",
+      "timeshift",
+      "flatpak"
+    ],
+    "arch": [
+      "fastfetch",
+      "btop",
+      "restic",
+      "flatpak"
+    ],
+    "debian": [
+      "fastfetch",
+      "btop",
+      "restic",
+      "timeshift",
+      "flatpak"
+    ]
+  },
+  "timeshift": {
+    "fedora": [
+      "timeshift"
+    ],
+    "arch": [],
+    "debian": [
+      "timeshift"
+    ]
+  },
+  "flatpak": {
+    "fedora": [
+      "flatpak"
+    ],
+    "arch": [
+      "flatpak"
+    ],
+    "debian": [
+      "flatpak"
+    ]
+  },
+  "rust_cargo": {
+    "fedora": [
+      "cargo",
+      "rust"
+    ],
+    "arch": [
+      "rust"
+    ],
+    "debian": [
+      "cargo",
+      "rustc"
+    ]
+  }
+}

@@ -1,4 +1,4 @@
-"""Action planner and safe executor (with dry-run mode and config backups)."""
+"""Action planner, backup/restore manager, and multi-distro executor."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 from typing import Callable
 import urllib.request
 
@@ -22,9 +23,18 @@ from installer.catalog import (
     SetupConfig,
     build_fsr_env_content,
     build_fsr_wrapper_script,
+    build_input_lua,
     build_monitor_preset_conf,
+    build_monitors_lua,
     needs_rpmfusion,
-    resolve_dnf_packages,
+    resolve_distro_packages,
+)
+from installer.distro import (
+    SUPPORTED_FAMILIES,
+    build_install_commands,
+    check_arch_multilib,
+    check_build_toolchain,
+    check_hyprland_pkg_versions,
 )
 from installer.i18n import Translator
 
@@ -46,8 +56,32 @@ def _timestamp() -> str:
     return dt.datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
+RELEASE_TAG = "v2.1.0"
 REPO_URL = "https://github.com/m3lody-a/FeatheryOneOS.git"
-TARBALL_URL = "https://github.com/m3lody-a/FeatheryOneOS/archive/refs/heads/main.tar.gz"
+TARBALL_URL = f"https://github.com/m3lody-a/FeatheryOneOS/archive/refs/tags/{RELEASE_TAG}.tar.gz"
+
+REQUIRED_FONTS: list[tuple[str, str, str]] = [
+    (
+        "Material Symbols Rounded",
+        "MaterialSymbolsRounded.ttf",
+        "https://raw.githubusercontent.com/google/material-design-icons/master/variablefont/MaterialSymbolsRounded%5BFILL%2CGRAD%2Copsz%2Cwght%5D.ttf",
+    ),
+    (
+        "Rubik",
+        "Rubik-Variable.ttf",
+        "https://raw.githubusercontent.com/googlefonts/rubik/main/fonts/variable/Rubik%5Bwght%5D.ttf",
+    ),
+    (
+        "CaskaydiaCove Nerd Font",
+        "CaskaydiaCoveNerdFont-Regular.ttf",
+        "https://github.com/ryanoasis/nerd-fonts/raw/v3.3.0/patched-fonts/CascadiaCode/CaskaydiaCoveNerdFont-Regular.ttf",
+    ),
+    (
+        "CaskaydiaCove Nerd Font",
+        "CaskaydiaCoveNerdFont-Bold.ttf",
+        "https://github.com/ryanoasis/nerd-fonts/raw/v3.3.0/patched-fonts/CascadiaCode/CaskaydiaCoveNerdFont-Bold.ttf",
+    ),
+]
 
 
 def is_valid_repo_dir(path: Path | None) -> bool:
@@ -59,17 +93,29 @@ def is_valid_repo_dir(path: Path | None) -> bool:
 def fetch_repository(target_dir: Path, dry_run: bool, log: LogCallback) -> None:
     if is_valid_repo_dir(target_dir):
         if (target_dir / ".git").is_dir() and shutil.which("git"):
-            run_cmd(["git", "-C", str(target_dir), "pull", "--ff-only"], needs_root=False, dry_run=dry_run, log=log)
+            run_cmd(["git", "-C", str(target_dir), "fetch", "--tags", "--quiet"], needs_root=False, dry_run=dry_run, log=log)
         else:
             log(f"Using existing FeatheryOneOS files at {target_dir}")
         return
 
     if dry_run:
-        log(f"[DRY-RUN] fetch {REPO_URL} -> {target_dir}")
+        log(f"[DRY-RUN] fetch {REPO_URL} ({RELEASE_TAG}) -> {target_dir}")
         return
 
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     if shutil.which("git"):
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+        res = subprocess.run(
+            ["git", "clone", "--depth", "1", "--branch", RELEASE_TAG, REPO_URL, str(target_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            log(f"Cloned FeatheryOneOS {RELEASE_TAG} to {target_dir}")
+            return
+        log(f"Tag {RELEASE_TAG} not yet published on remote; falling back to default branch clone.")
         if target_dir.exists():
             shutil.rmtree(target_dir)
         run_cmd(["git", "clone", "--depth", "1", REPO_URL, str(target_dir)], needs_root=False, dry_run=False, log=log)
@@ -102,6 +148,90 @@ def fetch_repository(target_dir: Path, dry_run: bool, log: LogCallback) -> None:
     log(f"Extracted FeatheryOneOS to {target_dir}")
 
 
+def _backups_root(home: Path | None = None) -> Path:
+    return (home or Path.home()) / ".local/share/featheryone"
+
+
+def list_backups(home: Path | None = None) -> list[Path]:
+    root = _backups_root(home)
+    if not root.is_dir():
+        return []
+    return sorted(
+        [p for p in root.iterdir() if p.is_dir() and p.name.startswith("backup-")],
+        key=lambda p: p.name,
+        reverse=True,
+    )
+
+
+def backup_existing_paths(
+    home_dir: Path,
+    rel_paths: list[str],
+    *,
+    dry_run: bool,
+    log: LogCallback,
+    stamp: str | None = None,
+) -> Path | None:
+    ts = stamp or _timestamp()
+    backup_dir = _backups_root(home_dir) / f"backup-{ts}"
+    existing = [rel for rel in rel_paths if (home_dir / rel).exists()]
+    if not existing:
+        return None
+    if dry_run:
+        log(f"[DRY-RUN] backup {len(existing)} existing path(s) -> {backup_dir}")
+        return backup_dir
+    for rel in existing:
+        src = home_dir / rel
+        dst = backup_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir() and not src.is_symlink():
+            shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
+        else:
+            shutil.copy2(src, dst, follow_symlinks=False)
+    log(f"Backed up {len(existing)} existing config path(s) to {backup_dir}")
+    return backup_dir
+
+
+def restore_backup(
+    timestamp: str | None,
+    *,
+    home: Path | None = None,
+    log: LogCallback = print,
+) -> tuple[bool, Path | None, list[str]]:
+    home_dir = home or Path.home()
+    backups = list_backups(home_dir)
+    if not backups:
+        return False, None, []
+    avail = [b.name.removeprefix("backup-") for b in backups]
+    chosen: Path | None = None
+    if not timestamp or timestamp == "latest":
+        chosen = backups[0]
+    else:
+        norm = timestamp.removeprefix("backup-")
+        for b in backups:
+            if b.name == f"backup-{norm}" or b.name == timestamp:
+                chosen = b
+                break
+    if chosen is None:
+        return False, None, avail
+
+    count = 0
+    for src in sorted(chosen.rglob("*")):
+        if src.is_dir() and not src.is_symlink():
+            continue
+        rel = src.relative_to(chosen)
+        dst = home_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists() or dst.is_symlink():
+            if dst.is_dir() and not dst.is_symlink():
+                shutil.rmtree(dst)
+            else:
+                dst.unlink()
+        shutil.copy2(src, dst, follow_symlinks=False)
+        count += 1
+    log(f"Restored {count} file(s) from {chosen}")
+    return True, chosen, avail
+
+
 def write_file_safely(path: Path, content: str, mode: int, dry_run: bool, log: LogCallback) -> None:
     if dry_run:
         log(f"[DRY-RUN] write {path} (mode {oct(mode)}, {len(content)} bytes)")
@@ -118,6 +248,116 @@ def write_file_safely(path: Path, content: str, mode: int, dry_run: bool, log: L
     log(f"Wrote {path}")
 
 
+def _write_profile_file(path: Path, content: str, mode: int, dry_run: bool, log: LogCallback) -> None:
+    """Write a profile file after directory-level backup has already run."""
+    if dry_run:
+        log(f"[DRY-RUN] install {path} (mode {oct(mode)})")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    tmp.write_text(content, encoding="utf-8")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+_ROOT_WORKER_CODE = r"""
+import json, os, subprocess, sys
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    req = json.loads(raw)
+    if req.get("op") == "quit":
+        break
+    cmd = req["cmd"]
+    cwd = req.get("cwd")
+    env = dict(os.environ)
+    env.update(req.get("env") or {})
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(json.dumps({"line": line.rstrip("\n")}) + "\n")
+        sys.stdout.flush()
+    rc = proc.wait()
+    sys.stdout.write(json.dumps({"rc": rc}) + "\n")
+    sys.stdout.flush()
+"""
+
+
+class _PkexecRootSession:
+    """Single-prompt pkexec worker for GUI runs without passwordless sudo."""
+
+    def __init__(self) -> None:
+        self._proc: subprocess.Popen[str] | None = None
+
+    def start(self) -> None:
+        self._proc = subprocess.Popen(
+            ["pkexec", sys.executable, "-u", "-c", _ROOT_WORKER_CODE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+
+    def run(self, cmd: list[str], cwd: Path | None, log: LogCallback) -> None:
+        assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
+        req = {
+            "op": "run",
+            "cmd": cmd,
+            "cwd": str(cwd) if cwd else None,
+            "env": {
+                "HOME": os.environ.get("HOME", str(Path.home())),
+                "XDG_CONFIG_HOME": os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")),
+                "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")),
+                "XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share")),
+            },
+        }
+        self._proc.stdin.write(json.dumps(req) + "\n")
+        self._proc.stdin.flush()
+        for raw in self._proc.stdout:
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                log(raw.rstrip("\n"))
+                continue
+            if "line" in msg:
+                log(str(msg["line"]))
+            elif "rc" in msg:
+                rc = int(msg["rc"])
+                if rc != 0:
+                    raise RuntimeError(f"Command exited with status {rc}: {' '.join(shlex.quote(c) for c in cmd)}")
+                return
+        raise RuntimeError("Privileged helper closed unexpectedly (authentication cancelled or failed).")
+
+    def close(self) -> None:
+        if self._proc is None:
+            return
+        try:
+            if self._proc.stdin:
+                self._proc.stdin.write(json.dumps({"op": "quit"}) + "\n")
+                self._proc.stdin.flush()
+                self._proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self._proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+        self._proc = None
+
+
+_ACTIVE_ROOT_SESSION: _PkexecRootSession | None = None
+
+
 def _privilege_prefix() -> list[str]:
     if os.geteuid() == 0:
         return []
@@ -132,6 +372,12 @@ def _privilege_prefix() -> list[str]:
 
 
 def run_cmd(cmd: list[str], *, needs_root: bool, dry_run: bool, log: LogCallback, cwd: Path | None = None) -> None:
+    if needs_root and not dry_run and _ACTIVE_ROOT_SESSION is not None and os.geteuid() != 0:
+        shown = " ".join(shlex.quote(c) for c in cmd)
+        log(f"$ [root] {shown}")
+        _ACTIVE_ROOT_SESSION.run(cmd, cwd, log)
+        return
+
     full_cmd = (_privilege_prefix() + cmd) if needs_root else list(cmd)
     shown = " ".join(shlex.quote(c) for c in full_cmd)
     if dry_run:
@@ -156,15 +402,8 @@ def run_cmd(cmd: list[str], *, needs_root: bool, dry_run: bool, log: LogCallback
 
 
 def _dnf_install_cmd(pkgs: list[str]) -> list[str]:
-    # DNF5 uses --skip-unavailable; DNF4 uses --skip-broken.
-    is_dnf5 = False
-    if shutil.which("dnf5"):
-        is_dnf5 = True
-    elif shutil.which("dnf"):
-        ver = subprocess.run(["dnf", "--version"], capture_output=True, text=True, check=False)
-        is_dnf5 = "dnf5" in ver.stdout.lower()
-    skip_flag = "--skip-unavailable" if is_dnf5 else "--skip-broken"
-    return ["dnf", "install", "-y", skip_flag, *pkgs]
+    cmds = build_install_commands("fedora", pkgs)
+    return cmds[0] if cmds else ["dnf", "install", "-y", *pkgs]
 
 
 def _update_dualboot_toml(existing: str, win_mount: str, win_user: str, hdd: str) -> str:
@@ -186,7 +425,279 @@ def _update_dualboot_toml(existing: str, win_mount: str, win_user: str, hdd: str
     return existing.rstrip() + sep + new_section
 
 
+def _selected_build_components(cfg: SetupConfig) -> list[str]:
+    comps: list[str] = []
+    if cfg.install_hyprland_stack or cfg.build_hyprland_source:
+        comps.extend(
+            [
+                "wayland-protocols",
+                "hyprwayland-scanner",
+                "hyprutils",
+                "hyprlang",
+                "hyprcursor",
+                "hyprgraphics",
+                "hyprland-protocols",
+                "hyprwire",
+                "lua",
+                "aquamarine",
+                "hyprtoolkit",
+                "Hyprland",
+                "hypridle",
+                "xdg-desktop-portal-hyprland",
+                "quickshell",
+            ]
+        )
+    if cfg.install_caelestia_shell:
+        for name in ("quickshell", "libcava", "m3shapes", "caelestia-shell", "caelestia-cli"):
+            if name not in comps:
+                comps.append(name)
+    if cfg.install_waywallen:
+        if "waywallen" not in comps:
+            comps.append("waywallen")
+    return comps
+
+
+def _install_required_fonts(home_dir: Path, dry_run: bool, log: LogCallback) -> None:
+    font_dir = home_dir / ".local/share/fonts/featheryone"
+    installed_families = ""
+    if not dry_run and shutil.which("fc-list"):
+        res = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, check=False)
+        installed_families = res.stdout.lower()
+
+    downloaded = 0
+    for family, filename, url in REQUIRED_FONTS:
+        target = font_dir / filename
+        if not dry_run and (target.is_file() or family.lower() in installed_families):
+            log(f"Font already available: {family}")
+            continue
+        if dry_run:
+            log(f"[DRY-RUN] download font {filename} -> {target}")
+            continue
+        font_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            log(f"Downloading font {filename} ...")
+            with urllib.request.urlopen(url, timeout=45) as resp:
+                data = resp.read()
+            target.write_bytes(data)
+            downloaded += 1
+        except Exception as exc:
+            log(f"Warning: could not download font {filename} ({exc}); continuing.")
+
+    if not dry_run and downloaded > 0 and shutil.which("fc-cache"):
+        run_cmd(["fc-cache", "-f", str(font_dir)], needs_root=False, dry_run=False, log=log)
+
+
+def _enable_user_units(home_dir: Path, unit_targets: list[tuple[str, str]], dry_run: bool, log: LogCallback) -> None:
+    systemd_dir = home_dir / ".config/systemd/user"
+    if dry_run:
+        log(f"[DRY-RUN] enable {len(unit_targets)} user systemd unit(s)")
+        return
+    for unit, target in unit_targets:
+        unit_file = systemd_dir / unit
+        if not unit_file.is_file():
+            continue
+        wants_dir = systemd_dir / f"{target}.wants"
+        wants_dir.mkdir(parents=True, exist_ok=True)
+        link = wants_dir / unit
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(f"../{unit}")
+    if shutil.which("systemctl"):
+        bus = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, check=False)
+        if bus.returncode == 0:
+            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
+            for unit, _ in unit_targets:
+                subprocess.run(["systemctl", "--user", "enable", unit], capture_output=True, check=False)
+            log("Reloaded and enabled user systemd units.")
+        else:
+            log("Created user systemd .wants symlinks (will activate on graphical login).")
+
+
+def _install_desktop_profile(
+    cfg: SetupConfig,
+    repo_dir: Path,
+    home_dir: Path,
+    dry_run: bool,
+    log: LogCallback,
+) -> None:
+    profile_dir = repo_dir / "desktop/profile"
+    if not dry_run and not profile_dir.is_dir():
+        raise RuntimeError(f"Desktop profile directory missing: {profile_dir}")
+
+    backup_rels: list[str] = []
+    if cfg.install_hyprland_stack:
+        backup_rels.extend(
+            [
+                ".config/hypr/hyprland.lua",
+                ".config/hypr/gaming.lua",
+                ".config/hypr/hypridle.conf",
+                ".config/hypr/xdph.conf",
+                ".config/hypr/input.lua",
+            ]
+        )
+    if cfg.install_caelestia_shell:
+        backup_rels.extend([".config/caelestia/shell.json", ".config/caelestia/cli.json"])
+    if cfg.install_waywallen:
+        backup_rels.append(".config/waywallen/config.toml")
+    if cfg.install_kitty_config:
+        backup_rels.append(".config/kitty/kitty.conf")
+    if cfg.install_app_theme_sync:
+        backup_rels.extend(
+            [
+                ".config/gtk-3.0/settings.ini",
+                ".config/gtk-4.0/settings.ini",
+                ".config/qtengine/config.json",
+                ".config/fastfetch/config.jsonc",
+                ".config/xdg-desktop-portal/hyprland-portals.conf",
+            ]
+        )
+
+    backup_existing_paths(home_dir, backup_rels, dry_run=dry_run, log=log)
+
+    home_str = str(home_dir)
+
+    def _copy_text(src_rel: str, dst_rel: str, mode: int = 0o644, expand_home: bool = False) -> None:
+        src = profile_dir / src_rel
+        dst = home_dir / dst_rel
+        if dry_run:
+            log(f"[DRY-RUN] install {dst}")
+            return
+        text = src.read_text(encoding="utf-8")
+        if expand_home:
+            text = text.replace("__HOME__", home_str)
+        _write_profile_file(dst, text, mode, False, log)
+
+    if cfg.install_hyprland_stack:
+        _copy_text("hypr/hyprland.lua", ".config/hypr/hyprland.lua")
+        _copy_text("hypr/gaming.lua", ".config/hypr/gaming.lua")
+        _copy_text("hypr/hypridle.conf", ".config/hypr/hypridle.conf")
+        _copy_text("hypr/xdph.conf", ".config/hypr/xdph.conf", expand_home=True)
+        _write_profile_file(home_dir / ".config/hypr/input.lua", build_input_lua(cfg.kb_layout), 0o644, dry_run, log)
+        mon_lua = home_dir / ".config/hypr/monitors.lua"
+        if not mon_lua.exists():
+            _write_profile_file(mon_lua, build_monitors_lua(cfg), 0o644, dry_run, log)
+
+    if cfg.install_caelestia_shell:
+        _copy_text("caelestia/shell.json", ".config/caelestia/shell.json", expand_home=True)
+        _copy_text("caelestia/cli.json", ".config/caelestia/cli.json", expand_home=True)
+
+    if cfg.install_waywallen:
+        _copy_text("waywallen/config.toml", ".config/waywallen/config.toml")
+
+    if cfg.install_kitty_config:
+        _copy_text("kitty/kitty.conf", ".config/kitty/kitty.conf")
+        _copy_text("bashrc.d/featheryone-colors.sh", ".config/bashrc.d/featheryone-colors.sh")
+        bashrc = home_dir / ".bashrc"
+        hook = '[ -r "$HOME/.config/bashrc.d/featheryone-colors.sh" ] && source "$HOME/.config/bashrc.d/featheryone-colors.sh"'
+        if dry_run:
+            log(f"[DRY-RUN] ensure colour sequence hook in {bashrc}")
+        else:
+            existing_rc = bashrc.read_text(encoding="utf-8", errors="replace") if bashrc.is_file() else ""
+            if "featheryone-colors.sh" not in existing_rc:
+                with bashrc.open("a", encoding="utf-8") as fh:
+                    if existing_rc and not existing_rc.endswith("\n"):
+                        fh.write("\n")
+                    fh.write(f"\n# FeatheryOneOS dynamic terminal colours\n{hook}\n")
+
+    if cfg.install_app_theme_sync:
+        _copy_text("gtk-3.0/settings.ini", ".config/gtk-3.0/settings.ini")
+        _copy_text("gtk-4.0/settings.ini", ".config/gtk-4.0/settings.ini")
+        _copy_text("qtengine/config.json", ".config/qtengine/config.json")
+        _copy_text("fastfetch/config.jsonc", ".config/fastfetch/config.jsonc")
+        _copy_text("xdg-desktop-portal/hyprland-portals.conf", ".config/xdg-desktop-portal/hyprland-portals.conf")
+        _copy_text("millennium/quick.css", ".config/millennium/quick.css")
+
+        # Install cosmic-theme-sync sources and a safe wrapper
+        cosmic_src = profile_dir / "cosmic-theme-sync"
+        cosmic_dst = home_dir / ".local/opt/cosmic-theme-sync"
+        if dry_run:
+            log(f"[DRY-RUN] copy cosmic-theme-sync source -> {cosmic_dst}")
+        elif cosmic_src.is_dir():
+            cosmic_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(cosmic_src, cosmic_dst, dirs_exist_ok=True)
+            wrapper = (
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'BIN="$HOME/.local/opt/cosmic-theme-sync/target/release/cosmic-theme-sync"\n'
+                'if [[ -x "$BIN" ]]; then exec "$BIN" "$@"; fi\n'
+                'echo "cosmic-theme-sync: binary not built or COSMIC Files not installed; skipping."\n'
+                "exit 0\n"
+            )
+            _write_profile_file(home_dir / ".local/bin/cosmic-theme-sync", wrapper, 0o755, False, log)
+
+        # Install systemd user units
+        unit_src_root = profile_dir / "systemd/user"
+        unit_dst_root = home_dir / ".config/systemd/user"
+        if dry_run:
+            log(f"[DRY-RUN] install systemd user units -> {unit_dst_root}")
+        elif unit_src_root.is_dir():
+            for src_file in sorted(unit_src_root.rglob("*")):
+                if src_file.is_dir():
+                    continue
+                rel = src_file.relative_to(unit_src_root)
+                _write_profile_file(unit_dst_root / rel, src_file.read_text(encoding="utf-8"), 0o644, False, log)
+
+        _enable_user_units(
+            home_dir,
+            [
+                ("wallpaper-sync.path", "graphical-session.target"),
+                ("theme-palette-sync.path", "graphical-session.target"),
+                ("caelestia-icon-refresh.path", "hyprland-session.target"),
+                ("sni-watcher.service", "default.target"),
+            ],
+            dry_run,
+            log,
+        )
+
+    if cfg.install_desktop_scripts:
+        bin_src = profile_dir / "bin"
+        bin_dst = home_dir / ".local/bin"
+        if dry_run:
+            log(f"[DRY-RUN] install desktop scripts -> {bin_dst}")
+        elif bin_src.is_dir():
+            bin_dst.mkdir(parents=True, exist_ok=True)
+            for script in sorted(bin_src.iterdir()):
+                if not script.is_file():
+                    continue
+                target = bin_dst / script.name
+                shutil.copy2(script, target)
+                os.chmod(target, 0o755)
+            log(f"Installed desktop scripts into {bin_dst}")
+
+    if cfg.install_default_wallpaper:
+        wp_src = profile_dir / "wallpapers"
+        wp_dst = home_dir / ".local/share/featheryone/wallpapers"
+        if dry_run:
+            log(f"[DRY-RUN] install default wallpapers -> {wp_dst} and derive initial palette")
+        elif wp_src.is_dir():
+            wp_dst.mkdir(parents=True, exist_ok=True)
+            for wp in sorted(wp_src.glob("*.png")):
+                shutil.copy2(wp, wp_dst / wp.name)
+            log(f"Installed default wallpapers into {wp_dst}")
+            default_wp = wp_dst / "featheryone-default.png"
+            scheme_tool = home_dir / ".local/bin/caelestia-scheme-from-waywallen"
+            if default_wp.is_file() and scheme_tool.is_file():
+                res = subprocess.run(
+                    [str(scheme_tool), "--image", str(default_wp)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    log(res.stdout.strip() or "Derived initial palette from default wallpaper.")
+                    for helper in ("caelestia-hypr-theme", "kitty-theme-sync", "caelestia-kde-theme"):
+                        hp = home_dir / ".local/bin" / helper
+                        if hp.is_file():
+                            subprocess.run([str(hp)], capture_output=True, check=False)
+                else:
+                    log(f"Initial palette derivation skipped ({res.stderr.strip() or 'caelestia not ready yet'}).")
+
+
 def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | None = None) -> list[StepAction]:
+    family = cfg.effective_family()
+    if family not in SUPPORTED_FAMILIES:
+        return []
+
     home_dir = home or Path.home()
     if home is not None:
         config_home = home_dir / ".config"
@@ -218,18 +729,111 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("rpmfusion", title, f"dnf install -y {free_url} {nonfree_url}", True, _do_rpmfusion))
 
-    # 2. DNF Packages
-    pkgs = resolve_dnf_packages(cfg)
+    # 2. Distro Packages
+    pkgs = resolve_distro_packages(cfg)
     if pkgs:
+        pm_name = {"fedora": "DNF", "arch": "pacman", "debian": "APT"}[family]
         preview_list = ", ".join(pkgs[:8]) + (f" (+{len(pkgs) - 8} more)" if len(pkgs) > 8 else "")
-        title = tr.t("sum_plan_pkg", count=len(pkgs), pkgs=preview_list)
+        title = tr.t("sum_plan_pkg", pm=pm_name, count=len(pkgs), pkgs=preview_list)
+        cmds = build_install_commands(family, pkgs)
+        preview_cmd = " && ".join(" ".join(c) for c in cmds)
 
         def _do_pkgs(dry: bool, log: LogCallback) -> None:
-            run_cmd(_dnf_install_cmd(pkgs), needs_root=True, dry_run=dry, log=log)
+            install_pkgs = list(pkgs)
+            if family == "arch" and not dry and any(p.startswith("lib32-") for p in install_pkgs):
+                if not check_arch_multilib():
+                    log(
+                        "Warning: [multilib] is disabled in /etc/pacman.conf; skipping lib32-* packages. "
+                        "Enable [multilib] in /etc/pacman.conf to install 32-bit Vulkan/OpenGL libraries."
+                    )
+                    install_pkgs = [p for p in install_pkgs if not p.startswith("lib32-")]
+            if family == "debian" and not dry:
+                cmds_all = build_install_commands(family, install_pkgs)
+                # Run dpkg --add-architecture and apt-get update first, then filter optional packages with no candidate
+                for pre_cmd in cmds_all[:-1]:
+                    run_cmd(pre_cmd, needs_root=True, dry_run=False, log=log)
+                optional_apt = {"gamescope", "gamemode", "mangohud", "lutris", "wine", "winetricks", "timeshift", "fastfetch", "btop", "restic", "flatpak", "swappy"}
+                filtered: list[str] = []
+                for p in install_pkgs:
+                    if p in optional_apt:
+                        chk = subprocess.run(["apt-cache", "policy", p], capture_output=True, text=True, check=False)
+                        if "Candidate: (none)" in chk.stdout or "Candidate:" not in chk.stdout:
+                            log(f"Warning: optional APT package '{p}' has no installation candidate in enabled repos; skipping.")
+                            continue
+                    filtered.append(p)
+                if "g++" in filtered:
+                    gpp16_chk = subprocess.run(["apt-cache", "policy", "g++-16"], capture_output=True, text=True, check=False)
+                    if "Candidate:" in gpp16_chk.stdout and "Candidate: (none)" not in gpp16_chk.stdout:
+                        for comp_pkg in ("gcc-16", "g++-16"):
+                            if comp_pkg not in filtered:
+                                filtered.append(comp_pkg)
+                run_cmd(
+                    ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *filtered],
+                    needs_root=True,
+                    dry_run=False,
+                    log=log,
+                )
+                return
+            for c in build_install_commands(family, install_pkgs):
+                run_cmd(c, needs_root=True, dry_run=dry, log=log)
 
-        actions.append(StepAction("dnf_pkgs", title, " ".join(_dnf_install_cmd(pkgs)), True, _do_pkgs))
+        actions.append(StepAction("sys_pkgs", title, preview_cmd, True, _do_pkgs))
 
-    # 3. Brave via Flathub if selected
+    # 3. Fetch repository automatically when running from the standalone release binary
+    needs_repo_files = (
+        cfg.install_desktop_tools
+        or cfg.install_game_monitor
+        or cfg.install_core_shadow
+        or cfg.wants_source_build()
+        or cfg.wants_desktop_profile()
+        or cfg.enable_dualboot
+    )
+    if standalone and needs_repo_files:
+        fetch_title = tr.t("sum_plan_fetch_repo", tag=RELEASE_TAG, path=str(effective_repo))
+
+        def _do_fetch(dry: bool, log: LogCallback) -> None:
+            fetch_repository(effective_repo, dry, log)
+
+        actions.append(StepAction("fetch_repo", fetch_title, f"{REPO_URL} ({RELEASE_TAG}) -> {effective_repo}", False, _do_fetch))
+
+    # 4. Toolchain check + source build of Hyprland, Quickshell, Caelestia, Waywallen
+    build_comps = _selected_build_components(cfg)
+    if build_comps:
+        tc_title = tr.t("sum_plan_toolchain")
+
+        def _do_toolchain(dry: bool, log: LogCallback) -> None:
+            if dry:
+                log("[DRY-RUN] check g++ >= 16.0, cmake >= 3.27, meson >= 1.2, xkbcommon >= 1.11, libinput >= 1.29")
+                return
+            ok_tc, tc_errs = check_build_toolchain(require_present=True)
+            ok_pkg, pkg_errs = check_hyprland_pkg_versions()
+            all_errs = tc_errs + pkg_errs
+            if not (ok_tc and ok_pkg):
+                raise RuntimeError("Build requirements not met: " + "; ".join(all_errs))
+            log("Build toolchain and library versions verified.")
+
+        actions.append(StepAction("toolchain_check", tc_title, "verify g++, cmake, meson, xkbcommon, libinput", False, _do_toolchain))
+
+        comp_preview = ", ".join(build_comps[:6]) + (f" (+{len(build_comps) - 6})" if len(build_comps) > 6 else "")
+        sb_title = tr.t("sum_plan_stack_build", components=comp_preview)
+        build_cmd = ["python3", "build/build.py", "build", *build_comps, "--install", "--skip-installed", "--no-snapshot"]
+
+        def _do_stack_build(dry: bool, log: LogCallback) -> None:
+            use_root_worker = _ACTIVE_ROOT_SESSION is not None and os.geteuid() != 0
+            run_cmd(build_cmd, needs_root=use_root_worker, dry_run=dry, log=log, cwd=effective_repo)
+
+        actions.append(StepAction("stack_build", sb_title, " ".join(build_cmd), True, _do_stack_build))
+
+    # 5. Required fonts (Rubik, Material Symbols Rounded, CaskaydiaCove Nerd Font)
+    if cfg.install_default_wallpaper or cfg.install_caelestia_shell or cfg.install_kitty_config:
+        fonts_title = tr.t("sum_plan_fonts")
+
+        def _do_fonts(dry: bool, log: LogCallback) -> None:
+            _install_required_fonts(home_dir, dry, log)
+
+        actions.append(StepAction("fonts_install", fonts_title, str(home_dir / ".local/share/fonts/featheryone"), False, _do_fonts))
+
+    # 6. Brave via Flathub if selected
     if cfg.browser == "brave":
         title = tr.t("sum_plan_flatpak_brave")
 
@@ -249,7 +853,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("brave_flatpak", title, "flatpak install --user -y flathub com.brave.Browser", False, _do_brave))
 
-    # 4. Hybrid NVIDIA PRIME offload wrapper
+    # 7. Hybrid NVIDIA PRIME offload wrapper
     if cfg.gpu_profile == "hybrid" and cfg.install_gpu_drivers:
         title = tr.t("sum_plan_prime")
         prime_path = local_bin / "feathery-prime-run"
@@ -259,7 +863,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("prime_wrapper", title, str(prime_path), False, _do_prime))
 
-    # 5. Real FSR configuration (environment.d + feathery-fsr wrapper)
+    # 8. Real FSR configuration
     if cfg.enable_fsr:
         title = tr.t("sum_plan_fsr", sharpness=cfg.fsr_sharpness)
         env_path = config_home / "environment.d/60-featheryone-fsr.conf"
@@ -272,7 +876,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("fsr", title, f"{env_path} + {wrapper_path}", False, _do_fsr))
 
-    # 6. Starter MangoHud config
+    # 9. Starter MangoHud config
     if cfg.install_mangohud:
         title = tr.t("sum_plan_mangohud")
         mh_path = config_home / "MangoHud/MangoHud.conf"
@@ -285,7 +889,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("mangohud_conf", title, str(mh_path), False, _do_mangohud))
 
-    # 7. Monitor preset snippet
+    # 10. Monitor preset snippet
     mon_conf_path = feathery_cfg_dir / "monitors-preset.conf"
     mon_title = tr.t("sum_plan_monitor_conf")
 
@@ -294,7 +898,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
     actions.append(StepAction("monitor_conf", mon_title, str(mon_conf_path), False, _do_mon_conf))
 
-    # 8. FeatheryOne settings.json (palette + glass)
+    # 11. FeatheryOne settings.json
     glass_val = "liquido" if cfg.enable_liquid_glass else "padrao"
     settings_title = tr.t("sum_plan_settings", preset=cfg.theme_preset, glass=glass_val)
     settings_path = feathery_cfg_dir / "settings.json"
@@ -316,7 +920,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
     actions.append(StepAction("settings_json", settings_title, str(settings_path), False, _do_settings))
 
-    # 9. Starter local.json & capture.list
+    # 12. Starter local.json & capture.list
     if cfg.create_starter_configs:
         starter_title = tr.t("sum_plan_starter")
         local_json_path = feathery_cfg_dir / "local.json"
@@ -345,23 +949,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("starter_configs", starter_title, f"{local_json_path}, {capture_path}", False, _do_starter))
 
-    # 9b. Fetch repository automatically when running from the standalone release binary
-    needs_repo_files = (
-        cfg.install_desktop_tools
-        or cfg.install_game_monitor
-        or cfg.install_core_shadow
-        or cfg.build_hyprland_source
-        or cfg.enable_dualboot
-    )
-    if standalone and needs_repo_files:
-        fetch_title = tr.t("sum_plan_fetch_repo", path=str(effective_repo))
-
-        def _do_fetch(dry: bool, log: LogCallback) -> None:
-            fetch_repository(effective_repo, dry, log)
-
-        actions.append(StepAction("fetch_repo", fetch_title, f"{REPO_URL} -> {effective_repo}", False, _do_fetch))
-
-    # 10. Dual-boot manifest section
+    # 13. Dual-boot manifest section
     if cfg.enable_dualboot:
         db_title = tr.t("sum_plan_dualboot")
         manifest_dst = feathery_cfg_dir / "manifest.toml"
@@ -383,7 +971,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("dualboot", db_title, str(manifest_dst), False, _do_dualboot))
 
-    # 11. Power profile (tuned-adm or powerprofilesctl)
+    # 14. Power profile
     if cfg.power_profile != "keep":
         pwr_title = tr.t("sum_plan_power", profile=cfg.power_profile)
 
@@ -395,7 +983,14 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
                     "powersave": "power-saver",
                 }
                 target = ppd_map.get(cfg.power_profile, "balanced")
-                run_cmd(["powerprofilesctl", "set", target], needs_root=False, dry_run=dry, log=log)
+                if dry:
+                    log(f"[DRY-RUN] $ powerprofilesctl set {target}")
+                    return
+                res = subprocess.run(["powerprofilesctl", "set", target], capture_output=True, text=True, check=False)
+                if res.returncode != 0:
+                    log(f"powerprofilesctl skipped (daemon inactive in this session): {res.stderr.strip()}")
+                else:
+                    log(f"Applied power profile: {target}")
             elif shutil.which("tuned-adm"):
                 tuned_map = {
                     "performance": "throughput-performance",
@@ -409,20 +1004,28 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("power_profile", pwr_title, f"power profile -> {cfg.power_profile}", False, _do_power))
 
-    # 12. FeatheryOneOS desktop tools (./install.sh)
+    # 15. FeatheryOneOS desktop tools (./install.sh)
     if cfg.install_desktop_tools:
-        cmd = ["./install.sh"] if cfg.install_snapshots else ["./install.sh", "--no-snapshots"]
+        with_snaps = cfg.install_snapshots and family == "fedora"
+        cmd = ["./install.sh"] if with_snaps else ["./install.sh", "--no-snapshots"]
         shown_cmd = " ".join(cmd)
         desk_title = tr.t("sum_plan_desktop", cmd=shown_cmd)
 
         def _do_desktop(dry: bool, log: LogCallback) -> None:
-            if cfg.install_snapshots and not dry and os.geteuid() != 0 and sys.stdin.isatty():
-                run_cmd(["true"], needs_root=True, dry_run=False, log=log)
             run_cmd(cmd, needs_root=False, dry_run=dry, log=log, cwd=effective_repo)
 
-        actions.append(StepAction("desktop_install", desk_title, shown_cmd, cfg.install_snapshots, _do_desktop))
+        actions.append(StepAction("desktop_install", desk_title, shown_cmd, with_snaps, _do_desktop))
 
-    # 13. Hyprland game monitor
+    # 16. Desktop visual profile (configs, scripts, units, wallpapers, initial palette)
+    if cfg.wants_desktop_profile():
+        prof_title = tr.t("sum_plan_profile")
+
+        def _do_profile(dry: bool, log: LogCallback) -> None:
+            _install_desktop_profile(cfg, effective_repo, home_dir, dry, log)
+
+        actions.append(StepAction("desktop_profile", prof_title, "desktop/profile -> ~/.config + ~/.local/bin", False, _do_profile))
+
+    # 17. Hyprland game monitor
     if cfg.install_game_monitor:
         gm_title = tr.t("sum_plan_gamemon")
         gm_cmd = ["./install.sh"]
@@ -434,25 +1037,14 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("game_monitor", gm_title, " ".join(gm_cmd), False, _do_gamemon))
 
-    # 14. Experimental Rust core (shadow mode)
+    # 18. Experimental Rust core (shadow mode)
     if cfg.install_core_shadow:
         core_title = tr.t("sum_plan_core")
 
         def _do_core(dry: bool, log: LogCallback) -> None:
-            if not dry and os.geteuid() != 0 and sys.stdin.isatty():
-                run_cmd(["true"], needs_root=True, dry_run=False, log=log)
             run_cmd(["./install.sh"], needs_root=False, dry_run=dry, log=log, cwd=effective_repo / "core")
 
         actions.append(StepAction("core_install", core_title, "core/install.sh", True, _do_core))
-
-    # 15. Reproducible Hyprland source build
-    if cfg.build_hyprland_source:
-        hb_title = tr.t("sum_plan_hyprbuild")
-
-        def _do_hyprbuild(dry: bool, log: LogCallback) -> None:
-            run_cmd(["python3", "build/build.py"], needs_root=False, dry_run=dry, log=log, cwd=effective_repo)
-
-        actions.append(StepAction("hypr_build", hb_title, "python3 build/build.py", False, _do_hyprbuild))
 
     return actions
 
@@ -464,13 +1056,47 @@ def execute_plan(
     on_log: LogCallback,
     on_progress: ProgressCallback | None = None,
 ) -> None:
+    global _ACTIVE_ROOT_SESSION
     total = len(actions)
     if total == 0:
         if on_progress:
             on_progress(0, 0, "")
         return
-    for idx, step in enumerate(actions, start=1):
-        if on_progress:
-            on_progress(idx, total, step.title)
-        on_log(f"=== [{idx}/{total}] {step.title} ===")
-        step.runner(dry_run, on_log)
+
+    stop_keepalive = threading.Event()
+    keepalive_thread: threading.Thread | None = None
+    root_session: _PkexecRootSession | None = None
+
+    needs_any_root = any(step.needs_root for step in actions)
+    if not dry_run and needs_any_root and os.geteuid() != 0:
+        nopass = subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode == 0
+        if not nopass:
+            if sys.stdin.isatty():
+                on_log("Requesting administrator privileges once via sudo...")
+                subprocess.run(["sudo", "-v"], check=True)
+
+                def _keepalive() -> None:
+                    while not stop_keepalive.wait(45.0):
+                        subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False)
+
+                keepalive_thread = threading.Thread(target=_keepalive, daemon=True)
+                keepalive_thread.start()
+            elif shutil.which("pkexec"):
+                on_log("Requesting administrator privileges once via pkexec...")
+                root_session = _PkexecRootSession()
+                root_session.start()
+                _ACTIVE_ROOT_SESSION = root_session
+
+    try:
+        for idx, step in enumerate(actions, start=1):
+            if on_progress:
+                on_progress(idx, total, step.title)
+            on_log(f"=== [{idx}/{total}] {step.title} ===")
+            step.runner(dry_run, on_log)
+    finally:
+        stop_keepalive.set()
+        if keepalive_thread is not None:
+            keepalive_thread.join(timeout=1.0)
+        if root_session is not None:
+            _ACTIVE_ROOT_SESSION = None
+            root_session.close()

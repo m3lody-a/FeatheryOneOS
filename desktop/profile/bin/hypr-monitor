@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Resolve Hyprland monitor names by logical role (main or top)."""
+
+import json
+import shutil
+import subprocess
+import sys
+
+
+def get_monitors() -> list[dict]:
+    if not shutil.which("hyprctl"):
+        return []
+    try:
+        out = subprocess.check_output(
+            ["hyprctl", "-j", "monitors"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+        monitors = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    filtered = []
+    for m in monitors:
+        name = str(m.get("name") or "")
+        if not name or name.startswith(("FALLBACK", "HEADLESS")):
+            continue
+        if m.get("disabled"):
+            continue
+        filtered.append(m)
+    return filtered
+
+
+def sort_key(m: dict) -> tuple[float, int, str]:
+    rate = float(m.get("refreshRate") or 0.0)
+    area = int(m.get("width") or 0) * int(m.get("height") or 0)
+    return (-rate, -area, str(m.get("name") or ""))
+
+
+def main() -> int:
+    role = sys.argv[1] if len(sys.argv) > 1 else "main"
+    if role not in ("main", "top"):
+        print("Usage: hypr-monitor [main|top]", file=sys.stderr)
+        return 2
+    monitors = sorted(get_monitors(), key=sort_key)
+    if not monitors:
+        return 0
+    if role == "main":
+        print(monitors[0]["name"])
+        return 0
+    if len(monitors) > 1:
+        print(monitors[1]["name"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

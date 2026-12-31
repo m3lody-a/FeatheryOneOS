@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Standalone org.kde.StatusNotifierWatcher daemon for tray icon persistence.
+
+Holds the StatusNotifierWatcher D-Bus name outside Caelestia so restarting the
+shell does not lose registered tray icons (particularly Electron apps that do
+not re-register on watcher restart).
+"""
+
+import signal
+import sys
+
+try:
+    from gi.repository import Gio, GLib, GLibUnix
+except ImportError:
+    print("sni-watcher: PyGObject (gi) not installed; exiting", file=sys.stderr)
+    raise SystemExit(0)
+
+NAME = "org.kde.StatusNotifierWatcher"
+PATH = "/StatusNotifierWatcher"
+XML = """
+<node>
+  <interface name="org.kde.StatusNotifierWatcher">
+    <method name="RegisterStatusNotifierItem"><arg name="service" type="s" direction="in"/></method>
+    <method name="RegisterStatusNotifierHost"><arg name="service" type="s" direction="in"/></method>
+    <property name="RegisteredStatusNotifierItems" type="as" access="read"/>
+    <property name="IsStatusNotifierHostRegistered" type="b" access="read"/>
+    <property name="ProtocolVersion" type="i" access="read"/>
+    <signal name="StatusNotifierItemRegistered"><arg type="s"/></signal>
+    <signal name="StatusNotifierItemUnregistered"><arg type="s"/></signal>
+    <signal name="StatusNotifierHostRegistered"/>
+    <signal name="StatusNotifierHostUnregistered"/>
+  </interface>
+</node>
+"""
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+class Watcher:
+    def __init__(self, bus: Gio.DBusConnection):
+        self.bus = bus
+        self.items: list[str] = []
+        self.hosts: list[str] = []
+        self.active = False
+        info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+        bus.register_object_with_closures2(PATH, info, self.on_call, self.on_property, None)
+        bus.signal_subscribe(
+            "org.freedesktop.DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+            "/org/freedesktop/DBus",
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self.on_owner_changed,
+        )
+        bus.signal_subscribe(
+            NAME,
+            NAME,
+            None,
+            PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self.on_other_watcher,
+        )
+
+    def acquired(self, *_):
+        self.active = True
+        log(f"watcher active with {len(self.items)} item(s): {self.items}")
+
+    def queued(self, *_):
+        self.active = False
+        log("queued behind active watcher; copying registered items")
+        try:
+            reply = self.bus.call_sync(
+                NAME,
+                PATH,
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                GLib.Variant("(ss)", (NAME, "RegisteredStatusNotifierItems")),
+                GLib.VariantType("(v)"),
+                Gio.DBusCallFlags.NONE,
+                2000,
+                None,
+            )
+        except GLib.Error as e:
+            return log(f"failed to read items from active watcher: {e.message}")
+        for item in reply.unpack()[0]:
+            self.add(item, announce=False)
+
+    def on_other_watcher(self, bus, sender, path, iface, member, params):
+        if self.active:
+            return
+        if member == "StatusNotifierItemRegistered":
+            self.add(params.unpack()[0], announce=False)
+        elif member == "StatusNotifierItemUnregistered" and params.unpack()[0] in self.items:
+            self.items.remove(params.unpack()[0])
+
+    def add(self, item: str, announce: bool) -> None:
+        if item in self.items or not self.has_owner(item.split("/", 1)[0]):
+            return
+        self.items.append(item)
+        log(f"item registered: {item}" if announce else f"item copied: {item}")
+        if announce:
+            self.emit("StatusNotifierItemRegistered", GLib.Variant("(s)", (item,)))
+
+    def has_owner(self, name: str) -> bool:
+        try:
+            self.bus.call_sync(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                GLib.Variant("(s)", (name,)),
+                None,
+                Gio.DBusCallFlags.NONE,
+                1000,
+                None,
+            )
+            return True
+        except GLib.Error:
+            return False
+
+    def emit(self, signal_name: str, args: GLib.Variant | None = None) -> None:
+        self.bus.emit_signal(None, PATH, NAME, signal_name, args)
+
+    def on_call(self, bus, sender, path, iface, method, params, invocation):
+        (value,) = params.unpack()
+        if method == "RegisterStatusNotifierItem":
+            item = sender + value if value.startswith("/") else value
+            if "/" not in item:
+                item += "/StatusNotifierItem"
+            self.add(item, announce=True)
+        elif method == "RegisterStatusNotifierHost":
+            if value not in self.hosts and self.has_owner(value):
+                self.hosts.append(value)
+                log(f"host registered: {value}")
+                self.emit("StatusNotifierHostRegistered")
+        invocation.return_value(None)
+
+    def on_property(self, bus, sender, path, iface, prop):
+        if prop == "RegisteredStatusNotifierItems":
+            return GLib.Variant("as", self.items)
+        if prop == "IsStatusNotifierHostRegistered":
+            return GLib.Variant("b", True)
+        if prop == "ProtocolVersion":
+            return GLib.Variant("i", 0)
+        return None
+
+    def on_owner_changed(self, bus, sender, path, iface, signal_name, params):
+        name, _old, new = params.unpack()
+        if new:
+            return
+        gone = [i for i in self.items if i.split("/", 1)[0] == name]
+        for item in gone:
+            self.items.remove(item)
+            log(f"item removed: {item}")
+            if self.active:
+                self.emit("StatusNotifierItemUnregistered", GLib.Variant("(s)", (item,)))
+        if name in self.hosts:
+            self.hosts.remove(name)
+            self.emit("StatusNotifierHostUnregistered")
+
+
+def main() -> int:
+    loop = GLib.MainLoop()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    watcher = Watcher(bus)
+    Gio.bus_own_name_on_connection(bus, NAME, Gio.BusNameOwnerFlags.NONE, watcher.acquired, watcher.queued)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, loop.quit)
+    loop.run()
+    del watcher
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

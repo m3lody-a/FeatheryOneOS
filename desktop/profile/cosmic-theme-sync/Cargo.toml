@@ -1,0 +1,33 @@
+[package]
+name = "cosmic-theme-sync"
+version = "0.1.0"
+edition = "2021"
+description = "Bridge Caelestia palettes to COSMIC applications with live config reload outside a COSMIC session"
+
+[[bin]]
+name = "cosmic-theme-sync"
+path = "src/main.rs"
+
+[[bin]]
+name = "cosmic-bridge"
+path = "src/bridge.rs"
+
+[dependencies]
+# Must match the libcosmic revision used by cosmic-files and xdg-desktop-portal-cosmic
+# so Theme v2 serialization aligns with what installed COSMIC apps expect.
+cosmic-theme = { git = "https://github.com/pop-os/libcosmic", rev = "be7937d5", default-features = false }
+cosmic-config = { git = "https://github.com/pop-os/libcosmic", rev = "be7937d5", default-features = false, features = ["macro"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Use Tokio current_thread so idle epoll waiting incurs zero timer wakeups.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+inotify = { version = "0.11", default-features = false, features = ["stream"] }
+tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
+futures-util = { version = "0.3", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Apply the active Caelestia palette to Hyprland borders and persist config files."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+
+def main() -> int:
+    home = Path.home()
+    scheme_path = Path(os.environ.get("XDG_STATE_HOME") or (home / ".local/state")) / "caelestia/scheme.json"
+    if not scheme_path.is_file():
+        print("caelestia-hypr-theme: scheme.json not found; skipping")
+        return 0
+
+    colours = json.loads(scheme_path.read_text(encoding="utf-8")).get("colours") or {}
+    accent, second, inactive = (
+        str(colours.get(k, "")).lstrip("#")
+        for k in ("primary", "tertiary", "outlineVariant")
+    )
+    if not all(re.fullmatch(r"[0-9a-fA-F]{6}", v) for v in (accent, second, inactive)):
+        print("caelestia-hypr-theme: invalid palette colours; skipping")
+        return 0
+
+    conf = (
+        f"general:col.active_border = rgba({accent}ee) rgba({second}ee) 45deg\n"
+        f"general:col.inactive_border = rgba({inactive}aa)\n"
+    )
+    lua = (
+        'hl.config({ general = { col = { active_border = { colors = { '
+        f'"rgba({accent}ee)", "rgba({second}ee)"'
+        ' }, angle = 45 }, inactive_border = '
+        f'"rgba({inactive}aa)"'
+        ' } } })\n'
+    )
+
+    hypr_dir = home / ".config/hypr"
+    hypr_dir.mkdir(parents=True, exist_ok=True)
+    for name, data in (("colours.conf", conf), ("colours.lua", lua)):
+        path = hypr_dir / name
+        if not path.exists() or path.read_text(encoding="utf-8") != data:
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(data, encoding="utf-8")
+            tmp.replace(path)
+
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
+        result = subprocess.run(
+            ["hyprctl", "eval", lua.strip()],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if result.returncode or result.stdout.lower().startswith(("unknown", "error")):
+            subprocess.run(
+                [
+                    "hyprctl",
+                    "--batch",
+                    f"keyword general:col.active_border rgba({accent}ee) rgba({second}ee) 45deg; "
+                    f"keyword general:col.inactive_border rgba({inactive}aa)",
+                ],
+                check=False,
+                timeout=5,
+            )
+
+    print(f"Hyprland palette: #{accent}")
+
+    glass = home / ".local/bin/glass"
+    if glass.is_file() and os.access(glass, os.X_OK) and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        subprocess.run([str(glass), "palette"], check=False, timeout=10)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

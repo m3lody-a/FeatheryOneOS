@@ -1,0 +1,10 @@
+[Unit]
+Description=Reload Caelestia icons when the hicolor icon cache updates
+PartOf=hyprland-session.target
+
+[Path]
+PathChanged=/usr/share/icons/hicolor/icon-theme.cache
+PathChanged=%h/.local/share/icons/hicolor/icon-theme.cache
+
+[Install]
+WantedBy=hyprland-session.target

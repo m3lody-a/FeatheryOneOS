@@ -1,0 +1,15 @@
+[Unit]
+OnFailure=path-watch-recover@%n.service
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+Description=Watch Caelestia palette for theme refresh
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Path]
+PathChanged=%h/.local/state/caelestia/scheme.json
+Unit=theme-palette-sync.service
+
+[Install]
+WantedBy=graphical-session.target

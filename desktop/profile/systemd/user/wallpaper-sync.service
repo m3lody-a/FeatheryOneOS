@@ -1,0 +1,13 @@
+[Unit]
+Description=Derive system Material You palette from the active wallpaper
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/wallpaper-sync
+TimeoutStartSec=60
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target

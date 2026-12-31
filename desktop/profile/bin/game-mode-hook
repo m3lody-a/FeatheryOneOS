@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Caelestia Game Mode hook: applies performance tuning and pauses/resumes Waywallen.
+set -euo pipefail
+
+action="${1:-}"
+
+if [[ "$action" == "on" || "$action" == "off" ]]; then
+    if [[ -x "$HOME/.local/bin/feathery-gamemode-perf" ]]; then
+        "$HOME/.local/bin/feathery-gamemode-perf" caelestia "$action" >/dev/null 2>&1 || true
+    fi
+fi
+
+if [[ -x /usr/local/libexec/featheryone/featheryd ]]; then
+    exec -a game-mode-hook /usr/local/libexec/featheryone/featheryd "$@"
+fi
+
+case "$action" in
+    on)
+        pkill -STOP -x waywallen 2>/dev/null || true
+        ;;
+    off)
+        pkill -CONT -x waywallen 2>/dev/null || true
+        ;;
+esac
+exit 0

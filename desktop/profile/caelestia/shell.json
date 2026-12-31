@@ -1,0 +1,102 @@
+{
+    "appearance": {
+        "transparency": {
+            "base": 0.82,
+            "enabled": true,
+            "layers": 0.45
+        }
+    },
+    "background": {
+        "enabled": false,
+        "wallpaperEnabled": false
+    },
+    "bar": {
+        "activeWindow": {
+            "compact": true,
+            "inverted": false
+        },
+        "clock": {
+            "background": false,
+            "showDate": true
+        },
+        "tray": {
+            "recolour": false
+        },
+        "workspaces": {
+            "activeTrail": false,
+            "occupiedBg": false,
+            "perMonitor": false,
+            "shown": 4
+        }
+    },
+    "dashboard": {
+        "enabled": false
+    },
+    "general": {
+        "apps": {
+            "audio": [
+                "sh",
+                "-c",
+                "command -v pavucontrol-qt >/dev/null && exec pavucontrol-qt || exec pavucontrol"
+            ],
+            "explorer": [
+                "sh",
+                "-c",
+                "command -v cosmic-files >/dev/null && exec cosmic-files || exec xdg-open \"$HOME\""
+            ],
+            "terminal": [
+                "kitty"
+            ]
+        },
+        "idle": {
+            "inhibitWhenAudio": true,
+            "lockBeforeSleep": true,
+            "timeouts": [
+                {
+                    "enabled": true,
+                    "idleAction": "lock",
+                    "inhibitWhenAudio": false,
+                    "inhibitWhenCharging": false,
+                    "respectInhibitors": true,
+                    "timeout": 600
+                },
+                {
+                    "enabled": true,
+                    "idleAction": "dpms off",
+                    "inhibitWhenAudio": false,
+                    "inhibitWhenCharging": false,
+                    "respectInhibitors": true,
+                    "returnAction": "dpms on",
+                    "timeout": 1200
+                }
+            ]
+        },
+        "logo": "__HOME__/.local/share/featheryone/branding/featheryone-logo.svg"
+    },
+    "launcher": {
+        "favouriteApps": []
+    },
+    "lock": {
+        "recolourLogo": true
+    },
+    "sidebar": {
+        "showOnHover": true
+    },
+    "utilities": {
+        "gameMode": {
+            "options": {
+                "animations:enabled": false,
+                "decoration:blur:enabled": false,
+                "decoration:rounding": 0,
+                "decoration:shadow:enabled": false,
+                "general:border_size": 1,
+                "general:gaps_in": 0,
+                "general:gaps_out": 0
+            }
+        },
+        "toasts": {
+            "capsLockChanged": false,
+            "numLockChanged": false
+        }
+    }
+}

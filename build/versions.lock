@@ -1,8 +1,33 @@
 {
-  "schema": 1,
-  "updated": "2026-12-07",
-  "about": "Lock file for the local FeatheryOne build. Order = build order. Edit it together with patches/; use build.py verify.",
+  "schema": 2,
+  "updated": "2026-12-30",
+  "about": "Lock file for the FeatheryOne desktop stack build. Order = build order. Use build.py verify / plan / build.",
   "components": [
+    {
+      "name": "wayland-protocols",
+      "source": "git",
+      "dir": "wayland-protocols",
+      "url": "https://gitlab.freedesktop.org/wayland/wayland-protocols.git",
+      "ref": "1.49",
+      "commit": "ee78491a237eaff9389a0ccf8680521d074407d3",
+      "build": "meson",
+      "args": [
+        "-Dtests=false",
+        "-Dprefix=/usr/local"
+      ],
+      "env": {
+        "PKG_CONFIG_LIBDIR": "/nonexistent",
+        "PKG_CONFIG_PATH": ""
+      },
+      "patches": [],
+      "submodules": false,
+      "check": {
+        "pkgconfig": "wayland-protocols",
+        "min_version": "1.49"
+      },
+      "status": "installed",
+      "note": "Hyprland 0.57 requires wayland-protocols >= 1.49; skipped automatically when the distro already ships >= 1.49"
+    },
     {
       "name": "hyprwayland-scanner",
       "source": "git",
@@ -23,7 +48,7 @@
         "version": "0.4.6"
       },
       "status": "installed",
-      "note": "Nobara's 0.4.2 generates zero-length arrays that GCC 16 rejects"
+      "note": "Older scanner versions generate zero-length arrays rejected by newer GCC"
     },
     {
       "name": "hyprutils",
@@ -167,7 +192,7 @@
         "version": "5.5.1"
       },
       "status": "installed",
-      "note": "Nobara only ships Lua 5.4; Hyprland 0.57 requires >=5.5 <5.6",
+      "note": "Hyprland 0.57 requires Lua >=5.5 <5.6",
       "pc_file": "prefix=/usr/local\nexec_prefix=${prefix}\nlibdir=${exec_prefix}/lib64\nincludedir=${prefix}/include\n\nName: Lua\nDescription: An Extensible Extension Language\nVersion: 5.5.1\nRequires:\nLibs: -L${libdir} -llua -lm -ldl\nCflags: -I${includedir}\n"
     },
     {
@@ -235,7 +260,7 @@
       "submodules": true,
       "check": {
         "command": [
-          "Hyprland",
+          "/usr/local/bin/Hyprland",
           "--version"
         ],
         "expect": "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947"
@@ -259,7 +284,7 @@
       "submodules": false,
       "check": {
         "command": [
-          "hypridle",
+          "/usr/local/bin/hypridle",
           "--version"
         ],
         "expect": "v0.1.8"
@@ -304,20 +329,19 @@
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_INSTALL_PREFIX=/usr/local",
         "-DCMAKE_INSTALL_LIBDIR=lib64",
-        "-DDISTRIBUTOR=local-build",
+        "-DDISTRIBUTOR=featheryone",
         "-DCRASH_HANDLER=OFF"
       ],
       "patches": [],
       "submodules": false,
       "check": {
         "command": [
-          "qs",
+          "/usr/local/bin/qs",
           "--version"
         ],
         "expect": "9b0f339b1905"
       },
-      "status": "installed",
-      "note": "flags RECONSTRUCTED (the original build dir is gone): ldd shows jemalloc/pipewire/pam/polkit and no crash handler; the rest is default. Confirm on the next build."
+      "status": "installed"
     },
     {
       "name": "libcava",
@@ -338,8 +362,7 @@
         "pkgconfig": "libcava",
         "version": "1.0.0"
       },
-      "status": "installed",
-      "note": "installed by meson (buildm/meson-logs), not by the autotools step of build-caelestia-deps.sh"
+      "status": "installed"
     },
     {
       "name": "m3shapes",
@@ -352,15 +375,14 @@
       "args": [
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_INSTALL_PREFIX=/",
-        "-DINSTALL_QMLDIR=usr/lib64/qt6/qml"
+        "-DINSTALL_QMLDIR=__QT6_QMLDIR_REL__"
       ],
       "patches": [],
       "submodules": false,
       "check": {
-        "path": "/usr/lib64/qt6/qml/M3Shapes/libm3shapesplugin.so"
+        "path": "__QT6_QMLDIR__/M3Shapes/libm3shapesplugin.so"
       },
-      "status": "installed",
-      "note": "flags RECONSTRUCTED: the old build dir (prefix /usr + INSTALL_QMLDIR=usr/lib/qt6/qml) would install into /usr/usr; the module in use lives in /usr/lib64/qt6/qml"
+      "status": "installed"
     },
     {
       "name": "hyprland-guiutils",
@@ -379,30 +401,35 @@
       "submodules": false,
       "check": null,
       "status": "cloned-only",
-      "note": "cloned but never built/installed"
+      "note": "optional helper, not built by default"
     },
     {
       "name": "caelestia-shell",
       "source": "git",
-      "dir": "~/.config/quickshell/caelestia",
+      "dir": "caelestia-shell",
       "url": "https://github.com/caelestia-dots/shell.git",
-      "ref": "v2.5.0-62-gfd630ffe",
-      "commit": "fd630ffedd45eb31817e9a1726a0f567e79f65e2",
+      "ref": "v2.5.0-featheryone",
+      "commit": "39fab9b5c7d8d8e3544af9396e4936eaea29ce45",
       "build": "cmake",
       "args": [
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_INSTALL_PREFIX=/",
-        "-DCMAKE_INSTALL_LIBDIR=lib64",
+        "-DVERSION=2.5.0",
         "-DENABLE_MODULES=extras;plugin;shell",
-        "-DINSTALL_LIBDIR=usr/lib64/caelestia",
-        "-DINSTALL_QMLDIR=usr/lib64/qt6/qml",
+        "-DINSTALL_LIBDIR=__QT6_LIBDIR_REL__/caelestia",
+        "-DINSTALL_QMLDIR=__QT6_QMLDIR_REL__",
         "-DINSTALL_QSCONFDIR=etc/xdg/quickshell/caelestia"
       ],
       "patches": [
-        "(local changes in the clone itself; mirror in FeatheryOne/mirror/patches/caelestia-shell)"
+        "../desktop/profile/caelestia/patches/local.diff"
       ],
-      "status": "managed",
-      "managed_by": "desktop-auto-update"
+      "extra_files_dir": "../desktop/profile/caelestia/patches/untracked",
+      "sync_user_config": "~/.config/quickshell/caelestia",
+      "submodules": false,
+      "check": {
+        "path": "/etc/xdg/quickshell/caelestia/modules/nexus/pages/feathery/FeatheryColours.qml"
+      },
+      "status": "installed"
     },
     {
       "name": "caelestia-cli",
@@ -414,8 +441,32 @@
       "build": "pipx",
       "args": [],
       "patches": [],
-      "status": "managed",
-      "managed_by": "desktop-auto-update (venv pipx)"
+      "submodules": false,
+      "check": {
+        "command": [
+          "caelestia",
+          "--help"
+        ],
+        "expect": "usage:"
+      },
+      "status": "installed"
+    },
+    {
+      "name": "waywallen",
+      "source": "appimage",
+      "file": "waywallen-0.7.2-x86_64.AppImage",
+      "url": "https://github.com/waywallen/waywallen/releases/download/v0.7.2/waywallen-0.7.2-x86_64.AppImage",
+      "sha256": "576984f081dec9b990110c6f577ab4a6b0e2835ed4058cc7cd25f474f8c37338",
+      "ref": "v0.7.2",
+      "build": "appimage",
+      "install_dir": "/opt/waywallen",
+      "symlink": "/usr/local/bin/waywallen",
+      "args": [],
+      "patches": [],
+      "check": {
+        "path": "/usr/local/bin/waywallen"
+      },
+      "status": "installed"
     }
   ]
 }

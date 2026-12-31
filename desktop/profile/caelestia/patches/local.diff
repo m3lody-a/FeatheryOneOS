@@ -1,0 +1,527 @@
+diff --git a/daemons/GameMode.qml b/daemons/GameMode.qml
+index d9c8d5cb..0af5c24d 100644
+--- a/daemons/GameMode.qml
++++ b/daemons/GameMode.qml
+@@ -17,10 +17,13 @@ Scope {
+     function syncState(enableDisable: bool): void {
+         if (RuntimeState.gameMode) {
+             root.applyGameMode();
++            // Pause animated wallpaper and disable glass shader while game mode is active.
++            Quickshell.execDetached(["game-mode-hook", "on"]);
+             if (GlobalConfig.utilities.toasts.gameModeChanged)
+                 Toaster.toast(Tr.tr("Game mode enabled"), Tr.tr("Disabled Hyprland animations, blur, gaps and shadows"), "gamepad");
+         } else if (enableDisable) {
+             Hypr.extras.message("reload");
++            Quickshell.execDetached(["game-mode-hook", "off"]);
+             if (GlobalConfig.utilities.toasts.gameModeChanged)
+                 Toaster.toast(Tr.tr("Game mode disabled"), Tr.tr("Hyprland settings restored"), "gamepad");
+         }
+diff --git a/modules/areapicker/AreaPicker.qml b/modules/areapicker/AreaPicker.qml
+index 76cc1039..3398781c 100644
+--- a/modules/areapicker/AreaPicker.qml
++++ b/modules/areapicker/AreaPicker.qml
+@@ -14,6 +14,8 @@ Scope {
+         property bool freeze
+         property bool closing
+         property bool clipboardOnly
++        // Screencast picker mode for xdg-desktop-portal-hyprland: writes selection to this FIFO.
++        property string shareFifo
+ 
+         Variants {
+             model: Screens.screens
+@@ -49,6 +51,7 @@ Scope {
+ 
+     IpcHandler {
+         function open(): void {
++            root.shareFifo = "";
+             root.freeze = false;
+             root.closing = false;
+             root.clipboardOnly = false;
+@@ -56,6 +59,7 @@ Scope {
+         }
+ 
+         function openFreeze(): void {
++            root.shareFifo = "";
+             root.freeze = true;
+             root.closing = false;
+             root.clipboardOnly = false;
+@@ -63,6 +67,7 @@ Scope {
+         }
+ 
+         function openClip(): void {
++            root.shareFifo = "";
+             root.freeze = false;
+             root.closing = false;
+             root.clipboardOnly = true;
+@@ -70,12 +75,21 @@ Scope {
+         }
+ 
+         function openFreezeClip(): void {
++            root.shareFifo = "";
+             root.freeze = true;
+             root.closing = false;
+             root.clipboardOnly = true;
+             root.activeAsync = true;
+         }
+ 
++        function openShare(fifo: string): void {
++            root.freeze = false;
++            root.closing = false;
++            root.clipboardOnly = false;
++            root.shareFifo = fifo;
++            root.activeAsync = true;
++        }
++
+         target: "picker"
+     }
+ 
+diff --git a/modules/areapicker/Picker.qml b/modules/areapicker/Picker.qml
+index e7773b7f..e2ecd186 100644
+--- a/modules/areapicker/Picker.qml
++++ b/modules/areapicker/Picker.qml
+@@ -21,6 +21,9 @@ MouseArea {
+     property real realBorderWidth: onClient ? (Hypr.options["general:border_size"] ?? 1) : 2
+     property real realRounding: onClient ? (Hypr.options["decoration:rounding"] ?? 0) : 0
+ 
++    property string clientAddress
++    readonly property bool sharing: loader.shareFifo !== ""
++
+     property real ssx
+     property real ssy
+ 
+@@ -70,13 +73,37 @@ MouseArea {
+             cy -= screen.y;
+             if (cx <= x && cy <= y && cx + cw >= x && cy + ch >= y) {
+                 onClient = true;
++                clientAddress = ipc.address ?? "";
+                 sx = cx;
+                 sy = cy;
+                 ex = cx + cw;
+                 ey = cy + ch;
+-                break;
++                return;
+             }
+         }
++        // In share mode, clicking outside any window selects the entire output.
++        if (sharing) {
++            onClient = false;
++            sx = 0;
++            sy = 0;
++            ex = screen.width;
++            ey = screen.height;
++        }
++    }
++
++    // Send the selected target in xdph syntax to the share picker FIFO.
++    function share(choice: string): void {
++        Quickshell.execDetached(["sh", "-c", 'printf "%s\\n" "$1" > "$2"', "sh", choice, loader.shareFifo]);
++        closeAnim.start();
++    }
++
++    function shareSelection(): string {
++        const output = Hypr.monitorFor(screen)?.name ?? screen.name;
++        if (onClient && clientAddress)
++            return `window:${clientAddress}`;
++        if (sw < 8 || sh < 8 || (rsx <= 0 && rsy <= 0 && sw >= screen.width && sh >= screen.height))
++            return `screen:${output}`;
++        return `region:${output}@${Math.round(rsx)},${Math.round(rsy)},${Math.round(sw)},${Math.round(sh)}`;
+     }
+ 
+     function save(): void {
+@@ -113,6 +140,7 @@ MouseArea {
+             const cx = ipc.at[0] - screen.x;
+             const cy = ipc.at[1] - screen.y;
+             onClient = true;
++            clientAddress = ipc.address ?? "";
+             sx = cx;
+             sy = cy;
+             ex = cx + ipc.size[0];
+@@ -134,7 +162,9 @@ MouseArea {
+         if (closeAnim.running)
+             return;
+ 
+-        if (root.loader.freeze) {
++        if (root.sharing) {
++            share(shareSelection());
++        } else if (root.loader.freeze) {
+             save();
+         } else {
+             overlay.visible = border.visible = false;
+@@ -159,7 +189,7 @@ MouseArea {
+     }
+ 
+     focus: true
+-    Keys.onEscapePressed: closeAnim.start()
++    Keys.onEscapePressed: sharing ? share("cancel") : closeAnim.start()
+ 
+     SequentialAnimation {
+         id: closeAnim
+diff --git a/modules/bar/components/ActiveWindow.qml b/modules/bar/components/ActiveWindow.qml
+index d45aaf77..4a453f50 100644
+--- a/modules/bar/components/ActiveWindow.qml
++++ b/modules/bar/components/ActiveWindow.qml
+@@ -1,6 +1,8 @@
+ pragma ComponentBehavior: Bound
+ 
+ import QtQuick
++import QtQuick.Effects
++import Quickshell.Widgets
+ import Caelestia.Config
+ import Caelestia.I18n
+ import qs.components
+@@ -117,9 +119,27 @@ Item {
+ 
+         anchors.horizontalCenter: parent.horizontalCenter
+ 
++        // Optional FeatheryOne branding icon for kitty terminals when configured in settings.
++        readonly property bool useFeathery: Hypr.activeToplevel?.lastIpcObject.class === "kitty" && FeatherySettings.terminalIcon === "feathery" && featheryIcon.status === Image.Ready
++
+         animate: true
+         text: Icons.getAppCategoryIcon(Hypr.activeToplevel?.lastIpcObject.class, "desktop_windows")
+-        color: root.colour
++        color: useFeathery ? "transparent" : root.colour
++
++        IconImage {
++            id: featheryIcon
++
++            anchors.centerIn: parent
++            implicitSize: Math.round(Math.min(icon.implicitWidth, icon.implicitHeight) * 1.1)
++            source: `file://${FeatherySettings.branding}/featheryone-logo.svg`
++            visible: icon.useFeathery
++            layer.enabled: visible
++            layer.effect: MultiEffect {
++                colorization: 1
++                colorizationColor: root.colour
++                brightness: 0
++            }
++        }
+     }
+ 
+     Title {
+diff --git a/modules/bar/components/OsIcon.qml b/modules/bar/components/OsIcon.qml
+index a4546fd5..5be06c46 100644
+--- a/modules/bar/components/OsIcon.qml
++++ b/modules/bar/components/OsIcon.qml
+@@ -1,4 +1,6 @@
+ import QtQuick
++import QtQuick.Effects
++import Quickshell.Widgets
+ import Caelestia.Config
+ import qs.components
+ import qs.components.effects
+@@ -8,8 +10,8 @@ import qs.utils
+ Item {
+     id: root
+ 
+-    implicitWidth: Math.round(Tokens.font.body.large.pointSize * 1.2)
+-    implicitHeight: Math.round(Tokens.font.body.large.pointSize * 1.2)
++    implicitWidth: Math.round(Tokens.font.body.large.pointSize * 2.6)
++    implicitHeight: Math.round(Tokens.font.body.large.pointSize * 2.6)
+ 
+     MouseArea {
+         anchors.fill: parent
+@@ -38,10 +40,15 @@ Item {
+     Component {
+         id: distroIcon
+ 
+-        ColouredIcon {
++        IconImage {
+             source: SysInfo.osLogo
+-            implicitSize: Math.round(Tokens.font.body.large.pointSize * 1.2)
+-            colour: Colours.palette.m3tertiary
++            implicitSize: Math.round(Tokens.font.body.large.pointSize * 2.6)
++            layer.enabled: true
++            layer.effect: MultiEffect {
++                colorization: 1
++                colorizationColor: Colours.palette.m3primary
++                brightness: 0
++            }
+         }
+     }
+ }
+diff --git a/modules/bar/components/workspaces/ActiveIndicator.qml b/modules/bar/components/workspaces/ActiveIndicator.qml
+index a4501529..1e607a34 100644
+--- a/modules/bar/components/workspaces/ActiveIndicator.qml
++++ b/modules/bar/components/workspaces/ActiveIndicator.qml
+@@ -43,7 +43,7 @@ StyledRect {
+     y: start + mask.y
+     implicitHeight: end - start
+     radius: Tokens.rounding.full
+-    color: Colours.palette.m3primary
++    color: Colours.palette.m3primaryContainer
+ 
+     Anim on start {
+         id: startAnim
+@@ -70,7 +70,7 @@ StyledRect {
+ 
+         source: root.mask
+         sourceColor: Colours.palette.m3onSurface
+-        colorizationColor: Colours.palette.m3onPrimary
++        colorizationColor: Colours.palette.m3onPrimaryContainer
+ 
+         x: 0
+         y: -parent.start
+diff --git a/modules/bar/components/workspaces/Workspace.qml b/modules/bar/components/workspaces/Workspace.qml
+index 400c68f4..5563b106 100644
+--- a/modules/bar/components/workspaces/Workspace.qml
++++ b/modules/bar/components/workspaces/Workspace.qml
+@@ -1,9 +1,11 @@
+ pragma ComponentBehavior: Bound
+ 
+ import QtQuick
++import QtQuick.Effects
+ import QtQuick.Layouts
+ import Quickshell
+ import Quickshell.Hyprland
++import Quickshell.Widgets
+ import M3Shapes
+ import Caelestia.Components
+ import Caelestia.Config
+@@ -226,10 +228,30 @@ Item {
+                     required property var modelData
+                     required property int index // Needed, LazyListView will fail to set it if it doesn't exist
+ 
++                    // Optional FeatheryOne branding icon for kitty terminals, tinted to match the
++                    // workspace glyph color while keeping the text item for layout sizing.
++                    readonly property color iconColour: root.onOtherMonitor ? root.offMonitorColour : Colours.palette.m3onSurfaceVariant
++                    readonly property bool useFeathery: modelData.lastIpcObject.class === "kitty" && FeatherySettings.terminalIcon === "feathery" && featheryIcon.status === Image.Ready
++
+                     grade: 0
+                     horizontalAlignment: Text.AlignHCenter
+                     text: Icons.getAppCategoryIcon(modelData.lastIpcObject.class, "terminal")
+-                    color: root.onOtherMonitor ? root.offMonitorColour : Colours.palette.m3onSurfaceVariant
++                    color: useFeathery ? "transparent" : iconColour
++
++                    IconImage {
++                        id: featheryIcon
++
++                        anchors.centerIn: parent
++                        implicitSize: Math.round(Math.min(win.implicitWidth, win.implicitHeight) * 1.1)
++                        source: win.modelData.lastIpcObject.class === "kitty" ? `file://${FeatherySettings.branding}/featheryone-logo.svg` : ""
++                        visible: win.useFeathery
++                        layer.enabled: visible
++                        layer.effect: MultiEffect {
++                            colorization: 1
++                            colorizationColor: win.iconColour
++                            brightness: 0
++                        }
++                    }
+ 
+                     opacity: LazyListView.adding || LazyListView.removing ? 0 : 1
+ 
+diff --git a/modules/drawers/ContentWindow.qml b/modules/drawers/ContentWindow.qml
+index 3ca00146..31604e3d 100644
+--- a/modules/drawers/ContentWindow.qml
++++ b/modules/drawers/ContentWindow.qml
+@@ -50,6 +50,20 @@ StyledWindow {
+         return Math.max(...thresholds);
+     }
+ 
++    // Only allow the top-edge dashboard drawer on the highest monitor so moving
++    // the pointer across a stacked monitor edge does not accidentally trigger it.
++    // Computed by screen Y position so single-monitor layouts remain unaffected.
++    readonly property bool dashboardAllowed: screen.y <= Math.min(...Quickshell.screens.map(s => s.y))
++
++    Connections {
++        function onDashboardChanged(): void {
++            if (root.screenState.dashboard && !root.dashboardAllowed)
++                root.screenState.dashboard = false;
++        }
++
++        target: root.screenState
++    }
++
+     onHasFullscreenChanged: {
+         screenState.launcher = false;
+         screenState.session = false;
+diff --git a/modules/lock/LockSurface.qml b/modules/lock/LockSurface.qml
+index 38139565..a87982f1 100644
+--- a/modules/lock/LockSurface.qml
++++ b/modules/lock/LockSurface.qml
+@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
+ 
+ import QtQuick
+ import QtQuick.Effects
++import Quickshell
+ import Quickshell.Wayland
+ import Caelestia.Config
+ import Caelestia.Multimedia
+@@ -17,10 +18,37 @@ WlSessionLockSurface {
+ 
+     readonly property alias unlocking: unlockAnim.running
+ 
++    // Show the lock card only on the primary screen (largest area, tie-break at 0,0)
++    // to avoid duplicated or overlapping lock cards in multi-monitor setups.
++    // Secondary screens keep a clean background and forward keyboard input to PAM.
++    readonly property bool isPrimaryScreen: {
++        const screens = Quickshell.screens;
++        if (!root.screen || screens.length <= 1)
++            return true;
++        const myArea = root.screen.width * root.screen.height;
++        const maxArea = Math.max(...screens.map(s => s.width * s.height));
++        if (myArea !== maxArea)
++            return false;
++        const biggest = screens.filter(s => s.width * s.height === maxArea);
++        if (biggest.length === 1)
++            return true;
++        const origin = biggest.find(s => s.x === 0 && s.y === 0);
++        return root.screen === (origin ?? biggest[0]);
++    }
++
++    readonly property real targetContentHeight: Math.min(
++        (root.screen?.height ?? 0) * lockContent.Tokens.sizes.lock.heightMult,
++        Math.max(0, root.height - lockContent.Tokens.padding.extraLarge * 2)
++    )
++    readonly property real targetContentWidth: Math.min(
++        targetContentHeight * lockContent.Tokens.sizes.lock.ratio,
++        Math.max(0, root.width - lockContent.Tokens.padding.extraLarge * 2)
++    )
++
+     contentItem.Config.screen: screen.name
+     contentItem.Tokens.screen: screen.name
+ 
+-    color: "transparent"
++    color: root.unlocking ? "transparent" : Colours.palette.m3background
+ 
+     Connections {
+         function onUnlock(): void {
+@@ -145,12 +173,12 @@ WlSessionLockSurface {
+                 Anim {
+                     target: lockContent
+                     property: "implicitWidth"
+-                    to: (root.screen?.height ?? 0) * lockContent.Tokens.sizes.lock.heightMult * lockContent.Tokens.sizes.lock.ratio
++                    to: root.targetContentWidth
+                 }
+                 Anim {
+                     target: lockContent
+                     property: "implicitHeight"
+-                    to: (root.screen?.height ?? 0) * lockContent.Tokens.sizes.lock.heightMult
++                    to: root.targetContentHeight
+                 }
+             }
+         }
+@@ -194,6 +222,24 @@ WlSessionLockSurface {
+         }
+     }
+ 
++    Item {
++        id: secondaryKeyCatcher
++
++        anchors.fill: parent
++        visible: !root.isPrimaryScreen
++        focus: !root.isPrimaryScreen
++
++        onActiveFocusChanged: {
++            if (visible && !activeFocus)
++                forceActiveFocus();
++        }
++
++        Keys.onPressed: event => {
++            if (!root.unlocking)
++                root.pam.handleKey(event);
++        }
++    }
++
+     Item {
+         id: lockContent
+ 
+@@ -204,7 +250,7 @@ WlSessionLockSurface {
+         implicitWidth: size
+         implicitHeight: size
+ 
+-        visible: !Config.lock.hidden
++        visible: !Config.lock.hidden && root.isPrimaryScreen
+         rotation: 180
+         scale: 0
+ 
+@@ -237,8 +283,8 @@ WlSessionLockSurface {
+             id: content
+ 
+             anchors.centerIn: parent
+-            width: (root.screen?.height ?? 0) * Tokens.sizes.lock.heightMult * Tokens.sizes.lock.ratio - Tokens.padding.extraLargeIncreased
+-            height: (root.screen?.height ?? 0) * Tokens.sizes.lock.heightMult - Tokens.padding.extraLargeIncreased
++            width: Math.max(0, root.targetContentWidth - Tokens.padding.extraLargeIncreased)
++            height: Math.max(0, root.targetContentHeight - Tokens.padding.extraLargeIncreased)
+ 
+             lock: root
+             opacity: 0
+diff --git a/modules/nexus/PageCompRegistry.qml b/modules/nexus/PageCompRegistry.qml
+index 6377b1bb..6453a6ce 100644
+--- a/modules/nexus/PageCompRegistry.qml
++++ b/modules/nexus/PageCompRegistry.qml
+@@ -15,6 +15,7 @@ import qs.modules.nexus.pages.network
+ import qs.modules.nexus.pages.panels
+ import qs.modules.nexus.pages.services
+ import qs.modules.nexus.pages.wallandstyle
++import qs.modules.nexus.pages.feathery
+ import qs.modules.nexus.pages.panels.taskbar
+ 
+ QtObject {
+@@ -39,6 +40,10 @@ QtObject {
+                 }
+             }
+         },
++        Component {
++            // FeatheryOne > Colours
++            FeatheryColours {}
++        },
+ 
+         // Connectivity
+         Component {
+diff --git a/modules/nexus/PageRegistry.qml b/modules/nexus/PageRegistry.qml
+index 90de4fb7..87bb0bbf 100644
+--- a/modules/nexus/PageRegistry.qml
++++ b/modules/nexus/PageRegistry.qml
+@@ -14,6 +14,13 @@ QtObject {
+             description: Tr.tr("Wallpaper, fonts, colours"),
+             category: "appearance"
+         },
++        {
++            // FeatheryOne (modules/nexus/pages/feathery)
++            label: "Cores do FeatheryOne",
++            icon: "format_paint",
++            description: "Paleta, variante, claro e escuro",
++            category: "appearance"
++        },
+ 
+         // Connectivity
+         // TODO
+diff --git a/services/Audio.qml b/services/Audio.qml
+index c83d80ab..fa59d0a9 100644
+--- a/services/Audio.qml
++++ b/services/Audio.qml
+@@ -167,10 +167,16 @@ Singleton {
+         target: Pipewire.nodes
+     }
+ 
+-    // Always track the current defaults so volume/mute bind even if the lists
+-    // momentarily lag behind the default node.
++    // Track default sink and source separately from dynamic streams so stream
++    // churn does not recreate the tracker array and briefly drop default volume
++    // bindings (which otherwise causes spurious volume OSD popups on audio or
++    // display changes).
+     PwObjectTracker {
+-        objects: [root.sink, root.source, ...root.sinks, ...root.sources, ...root.streams].filter(n => n)
++        objects: [root.sink, root.source].filter(n => n)
++    }
++
++    PwObjectTracker {
++        objects: [...root.sinks, ...root.sources, ...root.streams].filter(n => n)
+     }
+ 
+     CavaProvider {
+diff --git a/services/Recorder.qml b/services/Recorder.qml
+index 4246cb8e..7a7379ca 100644
+--- a/services/Recorder.qml
++++ b/services/Recorder.qml
+@@ -47,7 +47,9 @@ Singleton {
+         id: checkProc
+ 
+         running: true
+-        command: ["pidof", "gpu-screen-recorder"]
++        // Match only Caelestia's own screen recording target so unrelated
++        // gpu-screen-recorder instances do not trigger the shell indicator.
++        command: ["pgrep", "-f", "gpu-screen-recorder .*/caelestia/record/recording\\.mp4"]
+         onExited: code => {
+             const running = code === 0;
+ 

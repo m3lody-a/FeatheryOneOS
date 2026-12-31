@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Toggle SDR and 10-bit HDR mode on the primary Hyprland monitor via a runtime
+# Lua override file and config reload.
+set -euo pipefail
+
+runtime_dir="${XDG_RUNTIME_DIR:-/tmp}"
+hdr_file="$runtime_dir/featheryone-hdr.lua"
+
+notify() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a "FeatheryOne" "Display" "$1" >/dev/null 2>&1 || true
+    fi
+}
+
+if [[ -f "$hdr_file" ]] && grep -q 'MON_MAIN_CM = "hdr"' "$hdr_file" 2>/dev/null; then
+    cat > "$hdr_file" <<'EOF'
+MON_MAIN_BITDEPTH = 8
+MON_MAIN_CM = "srgb"
+MON_MAIN_SDR_BRIGHTNESS = 1.0
+MON_MAIN_SDR_SATURATION = 1.0
+MON_MAIN_SDR_MAX_LUM = 80
+MON_MAIN_MAX_LUM = -1
+EOF
+    state="SDR (8-bit sRGB)"
+else
+    cat > "$hdr_file" <<'EOF'
+MON_MAIN_BITDEPTH = 10
+MON_MAIN_CM = "hdr"
+MON_MAIN_SDR_BRIGHTNESS = 1.2
+MON_MAIN_SDR_SATURATION = 1.0
+MON_MAIN_SDR_MAX_LUM = 200
+MON_MAIN_MAX_LUM = 1000
+EOF
+    state="HDR (10-bit)"
+fi
+
+if command -v hyprctl >/dev/null 2>&1 && [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    hyprctl reload config-only >/dev/null 2>&1 || true
+fi
+
+notify "Switched primary monitor to $state"
+echo "hdr-toggle: $state"

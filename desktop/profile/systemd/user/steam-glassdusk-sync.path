@@ -1,0 +1,14 @@
+[Unit]
+Description=Re-apply Glass Dusk palette overrides after theme updates
+
+[Path]
+PathChanged=%h/.local/share/Steam/millennium/themes/glass-dusk/skin.json
+PathChanged=%h/.local/share/Steam/millennium/themes/glass-dusk/css/steam.css
+PathChanged=%h/.local/share/Steam/millennium/themes/glass-dusk/css/shared.css
+PathChanged=%h/.local/share/Steam/millennium/themes/glass-dusk/css/webkit.css
+PathChanged=%h/.local/share/Steam/millennium/themes/glass-dusk/css/plugins.css
+PathChanged=%h/.local/share/Steam/millennium/themes/glass-dusk/css/bigpicture.css
+Unit=steam-glassdusk-sync.service
+
+[Install]
+WantedBy=default.target

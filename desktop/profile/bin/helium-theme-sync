@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Sync Helium browser theme accent color with the active Caelestia palette.
+# Only updates Preferences while Helium is closed so Chromium does not overwrite it.
+set -uo pipefail
+
+PREF="${XDG_CONFIG_HOME:-$HOME/.config}/net.imput.helium/Default/Preferences"
+SCHEME="${XDG_STATE_HOME:-$HOME/.local/state}/caelestia/scheme.json"
+
+if [[ ! -f "$PREF" ]]; then
+    echo "helium-theme-sync: Helium profile not found; skipping"
+    exit 0
+fi
+
+if [[ ! -f "$SCHEME" ]]; then
+    echo "helium-theme-sync: scheme.json not found; skipping"
+    exit 0
+fi
+
+for p in $(pgrep -x helium 2>/dev/null || true); do
+    exe="$(readlink "/proc/$p/exe" 2>/dev/null || true)"
+    case "$exe" in
+        */helium|*/helium-browser)
+            echo "helium-theme-sync: Helium is running; color will apply on next launch"
+            exit 0
+            ;;
+    esac
+done
+
+exec python3 - "$PREF" "$SCHEME" <<'PY'
+import json
+import os
+import sys
+
+pref, sch = sys.argv[1], sys.argv[2]
+scheme = json.load(open(sch, encoding="utf-8"))
+hex_color = str((scheme.get("colours") or {}).get("primary") or "").lstrip("#")
+if len(hex_color) != 6:
+    sys.exit(0)
+
+argb = 0xFF000000 | int(hex_color, 16)
+signed = argb - (1 << 32) if argb >= (1 << 31) else argb
+
+data = json.load(open(pref, encoding="utf-8"))
+theme = data.setdefault("browser", {}).setdefault("theme", {})
+if theme.get("user_color2") == signed:
+    print("helium-theme-sync: already in sync")
+    sys.exit(0)
+
+prev = theme.get("user_color2")
+theme["user_color2"] = signed
+theme.setdefault("color_variant2", 1)
+data.setdefault("extensions", {}).setdefault("theme", {})["id"] = "user_color_theme_id"
+
+tmp = pref + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, separators=(",", ":"))
+os.replace(tmp, pref)
+print(f"helium-theme-sync: {prev} -> {signed} (#{hex_color})")
+PY

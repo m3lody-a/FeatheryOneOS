@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Unified game launcher wrapper for FeatheryOneOS: supports VRR, Direct Scanout,
+# GameMode, Gamescope FSR upscaling, Proton Wayland/HDR, OptiScaler, FSR4, and AFMF.
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: game-boost [profile] [options] [--] <command...>
+       game-boost --status
+
+Profiles:
+  native       Direct execution (VRR + Direct Scanout + GameMode; anti-cheat safe)
+  optiscaler   Enable OptiScaler (DLSS/FSR3.1/XeSS2, single-player only)
+  fsr4         Enable FSR 4 / FidelityFX upgrade in compatible Proton builds
+  afmf         Enable AFMF-Linux with Gamescope (adaptive governor)
+  afmf-2x      Enable AFMF-Linux fixed 2x with Gamescope (governor=0)
+  fsr4+afmf    Combine FSR 4 and adaptive AFMF-Linux
+  fsr4+afmf-2x Combine FSR 4 and fixed 2x AFMF-Linux
+
+Upscaling presets (Gamescope with AMD FSR to primary monitor):
+  --uw-1080p      Render at 2560x1080 and upscale with FSR
+  --uw-960p       Render at 2293x960 and upscale with FSR
+  --uw-720p       Render at 1720x720 and upscale with FSR
+  --res WxH       Render at custom WxH and upscale with FSR
+  --fsr-modes     Enable Wine fullscreen FSR modes
+
+Options:
+  --wayland       Enable native Wayland driver for Proton/SDL
+  --hdr           Enable Proton Wayland HDR output
+  --gamescope     Force Gamescope wrapper
+  --no-gamescope  Disable Gamescope wrapper
+  --no-gamemode   Disable gamemoderun wrapper
+  --mangohud      Wrap game with MangoHud
+  --indicator     Enable FSR4/DLSS diagnostic watermark
+  --log           Save stderr log to ~/.local/state/featheryone/game-boost.log
+  --status        Show graphics stack and Game Mode status
+  -h, --help      Show this help message
+USAGE
+}
+
+detect_main_monitor() {
+    local mon=""
+    if command -v hypr-monitor >/dev/null 2>&1; then
+        mon="$(hypr-monitor main 2>/dev/null || true)"
+    fi
+    if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+        local info
+        info="$(hyprctl -j monitors 2>/dev/null | jq -r --arg m "$mon" '
+            (if $m != "" then (.[] | select(.name == $m)) else empty end)
+            // (max_by(.width * .height))
+            | "\(.width) \(.height) \(.refreshRate | round)"
+        ' 2>/dev/null | head -n 1 || true)"
+        if [[ -n "$info" ]]; then
+            echo "$info"
+            return
+        fi
+    fi
+    echo "1920 1080 60"
+}
+
+show_status() {
+    local w h hz
+    read -r w h hz <<<"$(detect_main_monitor)"
+    echo "=== FeatheryOne game-boost ==="
+    echo "Primary monitor: ${w}x${h}@${hz}Hz"
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        local vk
+        vk="$(vulkaninfo --summary 2>/dev/null | awk -F= '/driverInfo/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' || true)"
+        [[ -n "$vk" ]] && echo "Vulkan driver: $vk"
+    elif command -v rpm >/dev/null 2>&1; then
+        echo "Mesa Vulkan: $(rpm -q mesa-vulkan-drivers 2>/dev/null | tr '\n' ' ')"
+    fi
+    echo "Mesa shader cache: MESA_SHADER_CACHE_MAX_SIZE=${MESA_SHADER_CACHE_MAX_SIZE:-12G}"
+    if [[ -x "$HOME/.local/bin/feathery-gamemode-perf" ]]; then
+        "$HOME/.local/bin/feathery-gamemode-perf" status
+    fi
+}
+
+use_fsr4=0
+use_optiscaler=0
+use_afmf=0
+afmf_governor=1
+gamescope_mode="auto"
+render_w=0
+render_h=0
+use_fsr_filter=0
+use_wine_fsr_modes=0
+use_gamemode=1
+use_wayland=0
+use_hdr=0
+use_mangohud=0
+use_indicator=0
+use_log=0
+
+if [[ $# -eq 0 ]]; then
+    usage >&2
+    exit 2
+fi
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --status) show_status; exit 0 ;;
+        native) shift ;;
+        optiscaler) use_optiscaler=1; shift ;;
+        fsr4) use_fsr4=1; shift ;;
+        afmf) use_afmf=1; afmf_governor=1; shift ;;
+        afmf-2x) use_afmf=1; afmf_governor=0; shift ;;
+        fsr4+afmf) use_fsr4=1; use_afmf=1; afmf_governor=1; shift ;;
+        fsr4+afmf-2x) use_fsr4=1; use_afmf=1; afmf_governor=0; shift ;;
+        --uw|--uw-1080p)
+            gamescope_mode="on"; use_fsr_filter=1; render_w=2560; render_h=1080; shift ;;
+        --uw-960p)
+            gamescope_mode="on"; use_fsr_filter=1; render_w=2293; render_h=960; shift ;;
+        --uw-720p)
+            gamescope_mode="on"; use_fsr_filter=1; render_w=1720; render_h=720; shift ;;
+        --res)
+            if [[ -z "${2:-}" || ! "$2" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+                echo "game-boost: --res requires WIDTHxHEIGHT (example: --res 2560x1080)" >&2
+                exit 2
+            fi
+            gamescope_mode="on"; use_fsr_filter=1
+            render_w="${BASH_REMATCH[1]}"; render_h="${BASH_REMATCH[2]}"
+            shift 2 ;;
+        --fsr-modes) use_wine_fsr_modes=1; shift ;;
+        --wayland) use_wayland=1; shift ;;
+        --hdr) use_hdr=1; use_wayland=1; shift ;;
+        --gamescope) gamescope_mode="on"; shift ;;
+        --no-gamescope) gamescope_mode="off"; shift ;;
+        --no-gamemode) use_gamemode=0; shift ;;
+        --mangohud) use_mangohud=1; shift ;;
+        --indicator) use_indicator=1; shift ;;
+        --log) use_log=1; shift ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+done
+
+if [[ $# -eq 0 ]]; then
+    echo "game-boost: missing game command" >&2
+    exit 2
+fi
+
+export HYPR_GAME=1
+export DISABLE_LSFGVK=1
+export PROTON_NO_WM_DECORATION=1
+
+if [[ "$use_wine_fsr_modes" -eq 1 && "$use_fsr_filter" -eq 0 ]]; then
+    export WINE_FULLSCREEN_FSR=1
+    export WINE_FULLSCREEN_FSR_STRENGTH=2
+else
+    export WINE_FULLSCREEN_FSR=0
+fi
+
+if [[ "$use_wayland" -eq 1 ]]; then
+    export PROTON_ENABLE_WAYLAND=1
+    export SDL_VIDEO_DRIVER=wayland
+fi
+
+if [[ "$use_hdr" -eq 1 ]]; then
+    export PROTON_ENABLE_HDR=1
+fi
+
+if [[ "$use_optiscaler" -eq 1 ]]; then
+    export PROTON_USE_OPTISCALER=1
+    export PROTON_OPTISCALER_STREAMLINE=1
+    export PROTON_FORCE_NVAPI=1
+    export DISABLE_AFMF=1
+    use_afmf=0
+fi
+
+if [[ "$use_fsr4" -eq 1 ]]; then
+    export PROTON_FSR4_UPGRADE=1
+fi
+
+if [[ "$use_indicator" -eq 1 ]]; then
+    export PROTON_FSR4_INDICATOR=1
+    export PROTON_DLSS_INDICATOR=1
+fi
+
+use_gamescope=0
+if [[ "$gamescope_mode" == "on" ]] || [[ "$gamescope_mode" == "auto" && "$use_afmf" -eq 1 ]]; then
+    use_gamescope=1
+fi
+
+if [[ "$use_afmf" -eq 1 ]]; then
+    export AFMF_ENABLE=1
+    export AFMF_PERFORMANCE_MODE=auto
+    export AFMF_GOVERNOR="$afmf_governor"
+    if [[ "$use_gamescope" -eq 1 ]]; then
+        export AFMF_GAMESCOPE=1
+    fi
+    if [[ "$use_log" -eq 1 ]]; then
+        export AFMF_LOG=2
+        export AFMF_PROFILE=1
+    fi
+else
+    export DISABLE_AFMF=1
+fi
+
+cmd=("$@")
+if [[ "$use_mangohud" -eq 1 ]] && command -v mangohud >/dev/null 2>&1; then
+    cmd=(mangohud "${cmd[@]}")
+fi
+
+if [[ "$use_gamescope" -eq 1 ]] && command -v gamescope >/dev/null 2>&1; then
+    read -r mon_w mon_h mon_hz <<<"$(detect_main_monitor)"
+    gw=$(( render_w > 0 ? render_w : mon_w ))
+    gh=$(( render_h > 0 ? render_h : mon_h ))
+    gs_args=(-w "$gw" -h "$gh" -W "$mon_w" -H "$mon_h" -r "$mon_hz" --adaptive-sync -f --force-windows-fullscreen)
+    if [[ "$use_fsr_filter" -eq 1 ]]; then
+        gs_args+=(-F fsr --fsr-sharpness 4)
+    fi
+    cmd=(gamescope "${gs_args[@]}" -- "${cmd[@]}")
+fi
+
+if [[ "$use_gamemode" -eq 1 ]] && command -v gamemoderun >/dev/null 2>&1; then
+    cmd=(gamemoderun "${cmd[@]}")
+fi
+
+if [[ "$use_log" -eq 1 ]]; then
+    log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/featheryone"
+    mkdir -p "$log_dir"
+    log_file="$log_dir/game-boost.log"
+    exec "${cmd[@]}" 2>"$log_file"
+fi
+
+exec "${cmd[@]}"

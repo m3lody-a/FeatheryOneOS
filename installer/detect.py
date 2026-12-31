@@ -9,6 +9,8 @@ import re
 import shutil
 import subprocess
 
+from installer.distro import detect_distro_info
+
 
 @dataclass
 class MonitorInfo:
@@ -37,17 +39,20 @@ class MonitorInfo:
 
 @dataclass
 class SystemProfile:
-    distro_id: str = "other"          # "nobara" | "fedora" | "other"
+    distro_family: str = "unsupported"  # "fedora" | "arch" | "debian" | "unsupported"
+    distro_id: str = "other"            # "nobara" | "fedora" | "arch" | "debian" | "ubuntu" | "other"
     distro_name: str = "Linux"
     fedora_version: str = ""
+    package_manager: str = "none"       # "dnf" | "pacman" | "apt" | "none"
     root_fstype: str = "unknown"
     is_uefi: bool = False
     cpu_model: str = "Unknown CPU"
-    cpu_vendor: str = "unknown"       # "amd" | "intel" | "unknown"
-    machine_type: str = "desktop"     # "desktop" | "laptop"
-    gpu_profile: str = "amd"          # "amd" | "nvidia" | "intel" | "hybrid"
+    cpu_vendor: str = "unknown"         # "amd" | "intel" | "unknown"
+    machine_type: str = "desktop"       # "desktop" | "laptop"
+    gpu_profile: str = "amd"            # "amd" | "nvidia" | "intel" | "hybrid"
     gpu_names: list[str] = field(default_factory=list)
     monitors: list[MonitorInfo] = field(default_factory=list)
+    kb_layout: str = "us"
 
 
 LAPTOP_CHASSIS_TYPES = {"8", "9", "10", "11", "14", "30", "31", "32"}
@@ -77,6 +82,26 @@ def detect_distro(os_release_path: Path = Path("/etc/os-release")) -> tuple[str,
         return parse_os_release(os_release_path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return "other", "Linux", ""
+
+
+def detect_keyboard_layout(vconsole_path: Path = Path("/etc/vconsole.conf")) -> str:
+    env_layout = os.environ.get("XKB_DEFAULT_LAYOUT", "").strip()
+    if env_layout:
+        return env_layout.split(",", 1)[0].strip() or "us"
+    try:
+        for line in vconsole_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if line.startswith("XKBLAYOUT="):
+                val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                if val:
+                    return val.split(",", 1)[0].strip() or "us"
+            if line.startswith("KEYMAP="):
+                km = line.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                if km.startswith("br"):
+                    return "br"
+    except OSError:
+        pass
+    return "us"
 
 
 def detect_root_fstype() -> str:
@@ -298,13 +323,12 @@ def detect_drm_monitors(drm_dir: Path = Path("/sys/class/drm")) -> list[MonitorI
         except OSError:
             pass
         vrr_capable = False
-        for prop_dir in (conn,):
-            vrr_file = prop_dir / "vrr_capable"
-            if vrr_file.is_file():
-                try:
-                    vrr_capable = vrr_file.read_text(encoding="utf-8").strip() == "1"
-                except OSError:
-                    pass
+        vrr_file = conn / "vrr_capable"
+        if vrr_file.is_file():
+            try:
+                vrr_capable = vrr_file.read_text(encoding="utf-8").strip() == "1"
+            except OSError:
+                pass
         out.append(
             MonitorInfo(
                 connector=short_conn,
@@ -331,17 +355,20 @@ def detect_monitors() -> list[MonitorInfo]:
 
 
 def detect_system() -> SystemProfile:
-    distro_id, distro_name, fedora_ver = detect_distro()
+    dinfo = detect_distro_info()
     root_fs = detect_root_fstype()
     is_uefi = Path("/sys/firmware/efi").is_dir()
     cpu_model, cpu_vendor = detect_cpu()
     machine_type = detect_machine_type()
     gpu_profile, gpu_names = detect_gpus()
     monitors = detect_monitors()
+    kb_layout = detect_keyboard_layout()
     return SystemProfile(
-        distro_id=distro_id,
-        distro_name=distro_name,
-        fedora_version=fedora_ver,
+        distro_family=dinfo.family,
+        distro_id=dinfo.distro_id,
+        distro_name=dinfo.distro_name,
+        fedora_version=dinfo.version_id,
+        package_manager=dinfo.package_manager,
         root_fstype=root_fs,
         is_uefi=is_uefi,
         cpu_model=cpu_model,
@@ -350,4 +377,5 @@ def detect_system() -> SystemProfile:
         gpu_profile=gpu_profile,
         gpu_names=gpu_names,
         monitors=monitors,
+        kb_layout=kb_layout,
     )

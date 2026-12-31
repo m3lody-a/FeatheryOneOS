@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Restart Caelestia after system icon caches change so newly installed app icons
+# load cleanly instead of showing placeholders in the launcher.
+set -euo pipefail
+
+if ! command -v caelestia >/dev/null 2>&1; then
+    echo "caelestia-icon-refresh: caelestia not installed; skipping"
+    exit 0
+fi
+
+if ! command -v hyprctl >/dev/null 2>&1 || [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    echo "caelestia-icon-refresh: Hyprland session not active; skipping"
+    exit 0
+fi
+
+# Never restart the shell while the lock screen is active.
+while [[ "$(caelestia shell lock isLocked 2>/dev/null || true)" == "true" ]]; do
+    sleep 30
+done
+
+caelestia shell -k >/dev/null 2>&1 || true
+sleep 1
+hyprctl eval 'hl.dispatch(hl.dsp.exec_cmd("caelestia shell -d"))' >/dev/null 2>&1 \
+    || hyprctl dispatch exec "caelestia shell -d" >/dev/null 2>&1 \
+    || true
+echo "Caelestia restarted to reload icon cache"

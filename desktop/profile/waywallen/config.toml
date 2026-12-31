@@ -1,0 +1,118 @@
+[global]
+queue_mode = "shuffle"
+rotation_secs = 0
+audio_fade_ms = 500
+mute_when_other_audio = false
+audio_capture_enabled = true
+manual_muted = false
+wallpaper_filter_json = '{"filters":[],"filter_logics":[]}'
+wallpaper_sorts = []
+wallpaper_skip_types = []
+wallpaper_filter_tags = []
+wallpaper_skip_content_ratings = []
+wallpaper_hidden_filter = "include"
+wallpaper_hidden_library_ids = []
+plugin_update_notifications = true
+duplicate_renderers_for_same_wallpaper = false
+pointer_forwarding_enabled = true
+autostart_enabled = false
+hide_tray_icon = false
+debug_logging_enabled = false
+
+[global.renderer]
+enable_audio = false
+volume = 100
+audio_output = ""
+
+[global.layout]
+fillmode = "preserve_aspect_crop"
+align = "center"
+rotation = "normal"
+
+[global.layout.location]
+x = 50
+y = 50
+
+[global.auto_replay]
+any_window_scope = "current_display"
+focused_scope = "current_display"
+maximized_scope = "current_display"
+fullscreen_scope = "current_display"
+any_window = "none"
+focused = "none"
+maximized = "none"
+fullscreen = "none"
+session_locked = "stop"
+session_inactive = "stop"
+gamemode = "none"
+on_battery = "none"
+resume_delay_ms = 250
+
+[global.auto_replay.window_exclusions]
+application_ids = []
+titles = []
+application_id_patterns = []
+title_patterns = []
+
+[global.pause_effect]
+kind = "none"
+
+[global.pause_effect.blur]
+radius = 30
+
+[global.transition]
+kind = "none"
+duration_ms = 500
+angle = 0
+
+[global.transition.origin]
+x = 50
+y = 50
+
+[plugin.weweb-renderer]
+enable_audio = "true"
+render_node = ""
+custom_extent = "1080"
+fps = "60"
+shared_texture_enabled = "true"
+volume = "100"
+resolution = "-2"
+remote_debugging_port = "0"
+
+[plugin.waywallen-video]
+enable_audio = "true"
+hwdec = "auto"
+custom_extent = "1080"
+fps = "60"
+render_node = ""
+volume = "100"
+resolution = "0"
+loop_file = "inf"
+
+[plugin.waywallen-image]
+render_node = ""
+custom_extent = "1080"
+fps = "30"
+resolution = "0"
+
+[plugin.waywallen-gltf]
+exposure = "1"
+loop = "true"
+animation = "0"
+custom_extent = "1080"
+render_node = ""
+resolution = "-2"
+fps = "30"
+fxaa = "auto"
+
+[plugin.wescene-renderer]
+hwdec = "auto"
+msaa = "1"
+custom_extent = "1080"
+volume = "100"
+fps = "60"
+resolution = "-2"
+render_node = ""
+enable_audio = "true"
+
+[canvas]

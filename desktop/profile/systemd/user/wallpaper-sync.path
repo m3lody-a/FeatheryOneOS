@@ -1,0 +1,15 @@
+[Unit]
+OnFailure=path-watch-recover@%n.service
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+Description=Watch Waywallen config for wallpaper changes
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Path]
+PathChanged=%h/.config/waywallen/config.toml
+Unit=wallpaper-sync.service
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Persistent StatusNotifierWatcher for system tray icons
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I %h/.local/bin/sni-watcher
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target

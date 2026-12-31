@@ -3,25 +3,29 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+
 from installer.detect import SystemProfile
+from installer.distro import SUPPORTED_FAMILIES, resolve_logical_packages
 
 
 @dataclass
 class SetupConfig:
     # Step 1: Hardware
+    distro_family: str = "fedora"       # "fedora" | "arch" | "debian" | "unsupported"
     distro_id: str = "nobara"
     distro_name: str = "Nobara Linux"
     fedora_version: str = "44"
     root_fstype: str = "btrfs"
-    machine_type: str = "desktop"     # "desktop" | "laptop"
+    machine_type: str = "desktop"       # "desktop" | "laptop"
     cpu_model: str = ""
-    gpu_profile: str = "amd"          # "amd" | "nvidia" | "intel" | "hybrid"
+    gpu_profile: str = "amd"            # "amd" | "nvidia" | "intel" | "hybrid"
     monitor_connector: str = ""
     monitor_model: str = ""
     monitor_res: str = "1920x1080"
     monitor_hz: int = 60
     enable_vrr: bool = False
     enable_hdr: bool = False
+    kb_layout: str = "us"
 
     # Step 2: Drivers and Gaming
     install_gpu_drivers: bool = True
@@ -33,16 +37,25 @@ class SetupConfig:
     install_mangohud: bool = True
     install_gaming_utils: bool = False
 
-    # Step 3: Preferences and Modules
+    # Step 3: Desktop Visual Profile (all enabled by default)
+    install_hyprland_stack: bool = True
+    install_caelestia_shell: bool = True
+    install_waywallen: bool = True
+    install_kitty_config: bool = True
+    install_app_theme_sync: bool = True
+    install_desktop_scripts: bool = True
+    install_default_wallpaper: bool = True
+
+    # Step 4: Modules and Preferences
     install_desktop_tools: bool = True
     install_snapshots: bool = True
     install_game_monitor: bool = True
     install_core_shadow: bool = False
     build_hyprland_source: bool = False
-    browser: str = "none"             # "none" | "firefox" | "chromium" | "brave"
+    browser: str = "none"               # "none" | "firefox" | "chromium" | "brave"
     install_extra_cli: bool = True
     power_profile: str = "performance"  # "keep" | "performance" | "balanced" | "powersave"
-    theme_preset: str = "default"     # "default" | "vivid"
+    theme_preset: str = "default"       # "default" | "vivid"
     enable_liquid_glass: bool = False
     create_starter_configs: bool = True
     enable_dualboot: bool = False
@@ -50,7 +63,7 @@ class SetupConfig:
     dualboot_win_user: str = "User"
     dualboot_hdd: str = ""
 
-    # Step 4: Execution
+    # Step 5: Execution
     dry_run: bool = False
 
     @classmethod
@@ -58,7 +71,12 @@ class SetupConfig:
         mon = profile.monitors[0] if profile.monitors else None
         is_btrfs = profile.root_fstype == "btrfs"
         default_power = "balanced" if profile.machine_type == "laptop" else "performance"
+        family = profile.distro_family
+        if family == "unsupported" and profile.distro_id in ("nobara", "fedora"):
+            family = "fedora"
+        supported = family in SUPPORTED_FAMILIES
         return cls(
+            distro_family=family,
             distro_id=profile.distro_id,
             distro_name=profile.distro_name,
             fedora_version=profile.fedora_version,
@@ -72,10 +90,63 @@ class SetupConfig:
             monitor_hz=mon.refresh_hz if mon else 60,
             enable_vrr=mon.vrr_capable if mon else False,
             enable_hdr=mon.hdr_capable if mon else False,
-            install_gpu_drivers=profile.distro_id in ("nobara", "fedora"),
-            install_vulkan32=profile.distro_id in ("nobara", "fedora"),
-            install_snapshots=is_btrfs,
+            kb_layout=profile.kb_layout or "us",
+            install_gpu_drivers=supported,
+            install_vulkan32=supported,
+            install_snapshots=is_btrfs and family == "fedora",
             power_profile=default_power,
+        )
+
+    def apply_profile(self, name: str) -> None:
+        if name == "full":
+            self.install_hyprland_stack = True
+            self.install_caelestia_shell = True
+            self.install_waywallen = True
+            self.install_kitty_config = True
+            self.install_app_theme_sync = True
+            self.install_desktop_scripts = True
+            self.install_default_wallpaper = True
+            self.install_desktop_tools = True
+            self.install_game_monitor = False
+            self.install_extra_cli = True
+        elif name == "minimal":
+            self.install_hyprland_stack = False
+            self.install_caelestia_shell = False
+            self.install_waywallen = False
+            self.install_kitty_config = True
+            self.install_app_theme_sync = True
+            self.install_desktop_scripts = True
+            self.install_default_wallpaper = True
+            self.install_desktop_tools = True
+
+    def effective_family(self) -> str:
+        if self.distro_family in SUPPORTED_FAMILIES:
+            return self.distro_family
+        if self.distro_id in ("nobara", "fedora"):
+            return "fedora"
+        if self.distro_id in ("arch", "cachyos", "endeavouros", "manjaro"):
+            return "arch"
+        if self.distro_id in ("debian", "ubuntu", "pop", "linuxmint"):
+            return "debian"
+        return "unsupported"
+
+    def wants_source_build(self) -> bool:
+        return bool(
+            self.install_hyprland_stack
+            or self.install_caelestia_shell
+            or self.install_waywallen
+            or self.build_hyprland_source
+        )
+
+    def wants_desktop_profile(self) -> bool:
+        return bool(
+            self.install_hyprland_stack
+            or self.install_caelestia_shell
+            or self.install_waywallen
+            or self.install_kitty_config
+            or self.install_app_theme_sync
+            or self.install_desktop_scripts
+            or self.install_default_wallpaper
         )
 
     def parse_resolution(self) -> tuple[int, int]:
@@ -89,7 +160,7 @@ class SetupConfig:
 
 
 def needs_rpmfusion(cfg: SetupConfig) -> bool:
-    if cfg.distro_id != "fedora":
+    if cfg.distro_id != "fedora" or cfg.effective_family() != "fedora":
         return False
     if cfg.install_gpu_drivers and cfg.gpu_profile in ("nvidia", "hybrid", "amd"):
         return True
@@ -98,72 +169,76 @@ def needs_rpmfusion(cfg: SetupConfig) -> bool:
     return False
 
 
-def resolve_dnf_packages(cfg: SetupConfig) -> list[str]:
-    """Return deduplicated DNF packages suited to Nobara vs standard Fedora without repo conflicts."""
-    if cfg.distro_id not in ("nobara", "fedora"):
+def resolve_logical_selection(cfg: SetupConfig) -> list[str]:
+    """Return logical package keys needed for the selected configuration."""
+    family = cfg.effective_family()
+    if family not in SUPPORTED_FAMILIES:
         return []
 
-    pkgs: list[str] = ["python3", "jq", "rsync", "git"]
-    is_nobara = cfg.distro_id == "nobara"
+    keys: list[str] = ["core_base"]
+
+    if cfg.wants_desktop_profile():
+        keys.append("desktop_runtime")
+
+    if cfg.install_hyprland_stack or cfg.build_hyprland_source:
+        keys.extend(["build_toolchain", "build_hyprland", "build_quickshell_caelestia"])
+    elif cfg.install_caelestia_shell:
+        keys.extend(["build_toolchain", "build_quickshell_caelestia"])
 
     if cfg.install_gpu_drivers:
         if cfg.gpu_profile in ("amd", "hybrid"):
-            pkgs.extend(["mesa-dri-drivers", "mesa-vulkan-drivers", "vulkan-loader", "vulkan-tools"])
-            if is_nobara:
-                pkgs.append("mesa-va-drivers")
-            else:
-                pkgs.append("mesa-va-drivers-freeworld")
-
+            keys.append("gpu_amd")
         if cfg.gpu_profile in ("intel", "hybrid"):
-            pkgs.extend(["mesa-dri-drivers", "mesa-vulkan-drivers", "vulkan-loader", "intel-media-driver"])
-
+            keys.append("gpu_intel")
         if cfg.gpu_profile in ("nvidia", "hybrid"):
-            if is_nobara:
-                pkgs.extend(["akmod-nvidia", "nvidia-driver", "nvidia-driver-cuda", "libva-nvidia-driver"])
-            else:
-                pkgs.extend(["akmod-nvidia", "xorg-x11-drv-nvidia-cuda", "libva-nvidia-driver"])
+            keys.append("gpu_nvidia")
             if cfg.gpu_profile == "hybrid":
-                pkgs.append("switcheroo-control")
+                keys.append("gpu_hybrid_extra")
 
     if cfg.install_vulkan32:
-        pkgs.extend(["vulkan-loader.i686", "mesa-vulkan-drivers.i686", "mesa-dri-drivers.i686"])
+        keys.append("vulkan_32")
         if cfg.install_gpu_drivers and cfg.gpu_profile in ("nvidia", "hybrid"):
-            if is_nobara:
-                pkgs.append("nvidia-driver-libs.i686")
-            else:
-                pkgs.append("xorg-x11-drv-nvidia-libs.i686")
+            keys.append("vulkan_32_nvidia")
 
     if cfg.install_gamescope:
-        pkgs.append("gamescope")
+        keys.append("gamescope")
     if cfg.install_gamemode:
-        pkgs.extend(["gamemode", "gamemode.i686"])
+        keys.append("gamemode")
     if cfg.install_mangohud:
-        pkgs.append("mangohud")
+        keys.append("mangohud")
     if cfg.install_gaming_utils:
-        pkgs.extend(["steam", "lutris", "wine", "winetricks", "gpu-screen-recorder"])
+        keys.append("gaming_utils")
 
     if cfg.browser == "firefox":
-        pkgs.append("firefox")
+        keys.append("browser_firefox")
     elif cfg.browser == "chromium":
-        pkgs.append("chromium")
+        keys.append("browser_chromium")
     elif cfg.browser == "brave":
-        pkgs.append("flatpak")
+        keys.append("flatpak")
 
     if cfg.install_extra_cli:
-        pkgs.extend(["fastfetch", "btop", "restic", "timeshift", "flatpak"])
+        keys.append("extra_cli")
     elif cfg.install_snapshots:
-        pkgs.append("timeshift")
+        keys.append("timeshift")
 
     if cfg.install_game_monitor or cfg.install_core_shadow:
-        pkgs.extend(["cargo", "rust"])
+        keys.append("rust_cargo")
 
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for p in pkgs:
-        if p not in seen:
-            seen.add(p)
-            ordered.append(p)
-    return ordered
+    return keys
+
+
+def resolve_distro_packages(cfg: SetupConfig) -> list[str]:
+    family = cfg.effective_family()
+    if family not in SUPPORTED_FAMILIES:
+        return []
+    return resolve_logical_packages(family, cfg.distro_id, resolve_logical_selection(cfg))
+
+
+def resolve_dnf_packages(cfg: SetupConfig) -> list[str]:
+    """Compatibility helper returning Fedora/Nobara packages for the selected options."""
+    if cfg.distro_id not in ("nobara", "fedora"):
+        return []
+    return resolve_distro_packages(cfg)
 
 
 def build_fsr_env_content(sharpness: int) -> str:
@@ -255,3 +330,22 @@ def build_monitor_preset_conf(cfg: SetupConfig) -> str:
         f"    vrr = {vrr_val}\n"
         "}\n"
     )
+
+
+def build_monitors_lua(cfg: SetupConfig) -> str:
+    w, h = cfg.parse_resolution()
+    main_out = cfg.monitor_connector.strip() or (f"desc:{cfg.monitor_model.strip()}" if cfg.monitor_model.strip() else "")
+    mode = f"{w}x{h}@{cfg.monitor_hz}"
+    esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
+    return (
+        "-- Generated by FeatheryOneOS setup. featheryd overwrites this when active.\n"
+        f'MON_MAIN = "{esc(main_out)}"\n'
+        'MON_TOP = ""\n'
+        f'MON_MAIN_MODE = "{esc(mode)}"\n'
+        'MON_TOP_MODE = ""\n'
+    )
+
+
+def build_input_lua(kb_layout: str) -> str:
+    safe = re.sub(r"[^a-zA-Z0-9,_-]", "", kb_layout or "us") or "us"
+    return f'hl.config({{ input = {{ kb_layout = "{safe}" }} }})\n'

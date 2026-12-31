@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart Caelestia shell to reload icon index
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 20
+ExecStart=%h/.local/bin/caelestia-icon-refresh
+TimeoutStartSec=infinity

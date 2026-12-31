@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Tint the FeatheryOneOS fastfetch logo using the active Caelestia primary accent.
+set -uo pipefail
+
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+
+LINEART="$DATA_HOME/featheryone/branding/featheryone-logo.png"
+SCHEME="$STATE_HOME/caelestia/scheme.json"
+OUT_DIR="$CACHE_HOME/fastfetch"
+LOGO="$OUT_DIR/logo.png"
+STAMP="$OUT_DIR/logo.accent"
+
+if [[ ! -r "$LINEART" ]]; then
+    echo "fastfetch-theme-sync: branding logo not found at $LINEART; skipping"
+    exit 0
+fi
+
+if [[ ! -r "$SCHEME" ]]; then
+    echo "fastfetch-theme-sync: scheme.json not found; skipping"
+    exit 0
+fi
+
+IM_CMD=""
+if command -v magick >/dev/null 2>&1; then
+    IM_CMD="magick"
+elif command -v convert >/dev/null 2>&1; then
+    IM_CMD="convert"
+else
+    echo "fastfetch-theme-sync: ImageMagick (magick/convert) not installed; skipping"
+    exit 0
+fi
+
+ACCENT="$(python3 - "$SCHEME" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1], encoding="utf-8")).get("colours") or {}
+print(c.get("primary") or c.get("surfaceTint") or c.get("onBackground") or "")
+PY
+)" || exit 0
+ACCENT="${ACCENT#\#}"
+if [[ -z "$ACCENT" ]]; then
+    echo "fastfetch-theme-sync: accent colour missing; skipping"
+    exit 0
+fi
+
+STAMP_VAL="$ACCENT $(stat -c %Y "$LINEART")"
+if [[ -s "$LOGO" ]] && [[ "$(cat "$STAMP" 2>/dev/null || true)" == "$STAMP_VAL" ]]; then
+    exit 0
+fi
+
+mkdir -p "$OUT_DIR"
+"$IM_CMD" "$LINEART" -trim +repage -resize 400x400 \
+    -channel RGB +level-colors "black,#$ACCENT" +channel \
+    -strip "$LOGO" \
+    || { echo "fastfetch-theme-sync: failed to recolour logo" >&2; exit 0; }
+
+rm -rf "$OUT_DIR/images"
+printf '%s' "$STAMP_VAL" > "$STAMP"
+echo "fastfetch-theme-sync: logo tinted (#$ACCENT)"

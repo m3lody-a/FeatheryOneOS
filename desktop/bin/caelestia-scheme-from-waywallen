@@ -194,6 +194,10 @@ if sys.argv[1] == "--preview":
     sch._mode, sch._variant = o["mode"], o["variant"]
     print(_json.dumps({"mode": sch._mode, "variant": sch._variant, "colours": material.get_colours_for_image(thumb, sch)}))
 else:
+    from caelestia.utils.scheme import get_scheme
+    sch = get_scheme()
+    if sch._name != "dynamic":
+        sch._name = "dynamic"
     wallpaper.set_wallpaper(Path(sys.argv[1]), False)
 '''
 
@@ -413,13 +417,48 @@ if len(sys.argv) > 1 and sys.argv[1] == '--preview':
     sys.stderr.write(r.stderr)
     raise SystemExit(r.returncode)
 
+if len(sys.argv) > 2 and sys.argv[1] == '--image':
+    # Direct image input (initial bootstrap or manual palette derivation without a Waywallen DB entry).
+    img_path = Path(sys.argv[2]).expanduser().resolve()
+    if not img_path.is_file():
+        raise SystemExit(f'Image file unavailable: {img_path}')
+    cache = h/'.cache/caelestia'
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache/'waywallen-palette.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        frame = cache/'waywallen-frame.png'
+        with tempfile.TemporaryDirectory(prefix='wallpaper-img-', dir=cache) as temp:
+            output = Path(temp)/'frame.png'
+            subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', str(img_path), '-frames:v', '1', '-vf', PALETTE_SCALE, str(output)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            if not output.exists() or not output.stat().st_size:
+                shutil.copyfile(img_path, output)
+            output.replace(frame)
+        try:
+            subprocess.run([str(CAELESTIA_PY), '-c', SET_WALLPAPER, str(frame)], check=True, timeout=40)
+        except (OSError, subprocess.CalledProcessError) as e:
+            print(f'content variant unavailable ({e}); using caelestia defaults', file=sys.stderr)
+            subprocess.run(['caelestia', 'wallpaper', '-f', str(frame)], check=True, timeout=40)
+        print('Palette derived from:', img_path.name)
+    raise SystemExit(0)
+
 cache = h/'.cache/caelestia'
 cache.mkdir(parents=True, exist_ok=True)
 with (cache/'waywallen-palette.lock').open('w') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    conf = tomllib.loads((h/'.config/waywallen/config.toml').read_text())
+    conf_path = h/'.config/waywallen/config.toml'
+    conf = tomllib.loads(conf_path.read_text()) if conf_path.is_file() else {}
     item_id = main_display_wallpaper(conf) or conf.get('global', {}).get('last_wallpaper')
     if not item_id:
+        default_wp = h/'.local/share/featheryone/wallpapers/featheryone-default.png'
+        if default_wp.is_file():
+            frame = cache/'waywallen-frame.png'
+            shutil.copyfile(default_wp, frame)
+            try:
+                subprocess.run([str(CAELESTIA_PY), '-c', SET_WALLPAPER, str(frame)], check=True, timeout=40)
+            except (OSError, subprocess.CalledProcessError):
+                subprocess.run(['caelestia', 'wallpaper', '-f', str(frame)], check=True, timeout=40)
+            print('Palette derived from default wallpaper:', default_wp.name)
+            raise SystemExit(0)
         raise SystemExit('No active wallpaper')
     db = h/'.local/share/waywallen/waywallen-v2.db'
     with sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=5) as c:

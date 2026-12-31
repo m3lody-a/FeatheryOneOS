@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Toggle gaming performance settings (scx_lavd gaming mode, LACT GameMode profile,
+# performance power profile, and background steamwebhelper nice priority) whenever
+# Caelestia Game Mode or Feral gamemoded is active. Restores defaults when both are off.
+set -euo pipefail
+
+state_dir="${XDG_RUNTIME_DIR:-/run/user/$UID}/feathery-gamemode"
+mkdir -p "$state_dir"
+
+source_name="${1:-status}"
+action="${2:-}"
+
+renice_background_helpers() {
+    local prio="$1"
+    local pids
+    pids="$(pgrep -u "$UID" -x steamwebhelper 2>/dev/null || true)"
+    if [[ -n "$pids" ]]; then
+        # shellcheck disable=SC2086
+        renice -n "$prio" -p $pids >/dev/null 2>&1 || true
+    fi
+}
+
+notify_featheryd() {
+    local mode="$1"
+    if [[ -x /usr/local/libexec/featheryone/featheryd ]]; then
+        bash -c 'exec -a game-mode-hook /usr/local/libexec/featheryone/featheryd "$1"' _ "$mode" >/dev/null 2>&1 || true
+    fi
+}
+
+apply_current_state() {
+    if [[ -f "$state_dir/caelestia" || -f "$state_dir/feral" ]]; then
+        if command -v scxctl >/dev/null 2>&1; then
+            scxctl switch -s lavd -m gaming >/dev/null 2>&1 || scxctl start -s lavd -m gaming >/dev/null 2>&1 || true
+        fi
+        if command -v lact >/dev/null 2>&1; then
+            lact cli profile set GameMode >/dev/null 2>&1 || true
+        fi
+        if command -v powerprofilesctl >/dev/null 2>&1; then
+            powerprofilesctl set performance >/dev/null 2>&1 || true
+        fi
+        renice_background_helpers 10
+        if [[ "$source_name" == "feral" && ! -f "$state_dir/caelestia" ]]; then
+            notify_featheryd on
+        fi
+    else
+        if command -v scxctl >/dev/null 2>&1; then
+            scxctl switch -s lavd -m auto >/dev/null 2>&1 || scxctl start -s lavd -m auto >/dev/null 2>&1 || true
+        fi
+        if command -v lact >/dev/null 2>&1; then
+            lact cli profile set Default >/dev/null 2>&1 || true
+        fi
+        if command -v powerprofilesctl >/dev/null 2>&1; then
+            powerprofilesctl set balanced >/dev/null 2>&1 || true
+        fi
+        renice_background_helpers 0
+        if [[ "$source_name" == "feral" ]]; then
+            notify_featheryd off
+        fi
+    fi
+}
+
+show_status() {
+    local cael="off" feral="off" dpm="unavailable"
+    [[ -f "$state_dir/caelestia" ]] && cael="on"
+    [[ -f "$state_dir/feral" ]] && feral="on"
+    if compgen -G "/sys/class/drm/card*/device/power_dpm_force_performance_level" >/dev/null 2>&1; then
+        dpm="$(head -n 1 /sys/class/drm/card*/device/power_dpm_force_performance_level 2>/dev/null || echo unavailable)"
+    fi
+    echo "Caelestia GameMode: $cael | Feral gamemoded: $feral"
+    echo "Scheduler: $(scxctl get 2>/dev/null || echo unavailable)"
+    echo "Power profile: $(powerprofilesctl get 2>/dev/null || echo unavailable)"
+    echo "LACT profile: $(lact cli profile get 2>/dev/null || echo unavailable) (DPM=$dpm)"
+}
+
+if [[ "$source_name" == "status" ]]; then
+    show_status
+    exit 0
+fi
+
+if [[ "$source_name" == "sync" ]]; then
+    (
+        flock -w 5 9 || exit 1
+        apply_current_state
+    ) 9>"$state_dir/lock"
+    exit 0
+fi
+
+if [[ "$source_name" != "caelestia" && "$source_name" != "feral" ]] || [[ "$action" != "on" && "$action" != "off" ]]; then
+    echo "Usage: feathery-gamemode-perf <caelestia|feral> <on|off> | sync | status" >&2
+    exit 2
+fi
+
+(
+    flock -w 5 9 || exit 1
+    if [[ "$action" == "on" ]]; then
+        : > "$state_dir/$source_name"
+    else
+        rm -f "$state_dir/$source_name"
+    fi
+    apply_current_state
+) 9>"$state_dir/lock"

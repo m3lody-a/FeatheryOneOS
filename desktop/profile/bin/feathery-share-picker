@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Screen sharing picker for xdg-desktop-portal-hyprland backed by Caelestia.
+
+Opens Caelestia's area picker in share mode: click a window, click an empty area
+for the full output, or drag a region. Returns the choice to xdph using the
+`[SELECTION]<flags>/<choice>` protocol, falling back to hyprland-share-picker
+if Caelestia is unavailable.
+"""
+
+import os
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+
+TIMEOUT_S = 120
+
+
+def fallback() -> int:
+    for candidate in (
+        shutil.which("hyprland-share-picker"),
+        shutil.which("hyprland-share-picker-qt"),
+        "/usr/local/bin/hyprland-share-picker",
+        "/usr/bin/hyprland-share-picker",
+    ):
+        if candidate and os.access(candidate, os.X_OK):
+            os.execv(candidate, [candidate, *sys.argv[1:]])
+    print("feathery-share-picker: no fallback share picker found", file=sys.stderr)
+    return 1
+
+
+def window_handle(address: str) -> str | None:
+    """Resolve an xdph window handle from a Hyprland hex window address."""
+    try:
+        wanted = int(address, 16)
+    except ValueError:
+        return None
+    for entry in os.environ.get("XDPH_WINDOW_SHARING_LIST", "").split("[HA>]"):
+        handle, _, rest = entry.partition("[HC>]")
+        _, _, window = rest.rpartition("[HE>]")
+        if handle and window.isdigit() and int(window) == wanted:
+            return handle
+    return None
+
+
+def ask_caelestia(fifo: str) -> str | None:
+    qs = shutil.which("qs") or "/usr/local/bin/qs"
+    if not os.access(qs, os.X_OK):
+        return None
+    opened = subprocess.run(
+        [qs, "-c", "caelestia", "ipc", "call", "picker", "openShare", fifo],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if opened.returncode != 0 or opened.stderr.strip():
+        return None
+    # Open O_RDWR so select() waits for the picker's response instead of seeing EOF.
+    fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        buffer = b""
+        while b"\n" not in buffer:
+            ready, _, _ = select.select([fd], [], [], TIMEOUT_S)
+            if not ready:
+                return "cancel"
+            buffer += os.read(fd, 4096)
+        return buffer.decode(errors="replace").splitlines()[0].strip()
+    finally:
+        os.close(fd)
+
+
+def main() -> int:
+    flags = "r" if "--allow-token" in sys.argv[1:] else ""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    fifo = os.path.join(runtime, f"feathery-share-{os.getpid()}")
+    try:
+        os.mkfifo(fifo, 0o600)
+    except OSError:
+        return fallback()
+    try:
+        choice = ask_caelestia(fifo)
+    except (OSError, subprocess.SubprocessError):
+        choice = None
+    finally:
+        if os.path.exists(fifo):
+            os.unlink(fifo)
+    if choice is None:
+        return fallback()
+    if choice == "cancel":
+        return 1
+    if choice.startswith("window:"):
+        handle = window_handle(choice.removeprefix("window:"))
+        if handle is None:
+            return 1
+        choice = f"window:{handle}"
+    print(f"[SELECTION]{flags}/{choice}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

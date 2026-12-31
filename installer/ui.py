@@ -13,6 +13,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 from installer.catalog import SetupConfig  # noqa: E402
 from installer.cli import format_distro_summary  # noqa: E402
 from installer.detect import SystemProfile, detect_system  # noqa: E402
+from installer.distro import SUPPORTED_FAMILIES  # noqa: E402
 from installer.executor import StepAction, build_plan, execute_plan  # noqa: E402
 from installer.i18n import Translator  # noqa: E402
 
@@ -46,6 +47,9 @@ CSS = b"""
 }
 """
 
+TOTAL_STEPS = 5
+LAST_STEP = TOTAL_STEPS - 1
+
 
 class WizardWindow(Gtk.ApplicationWindow):
     def __init__(
@@ -71,12 +75,15 @@ class WizardWindow(Gtk.ApplicationWindow):
         self._status_key = "sum_status_ready"
         self._status_kwargs: dict[str, object] = {}
 
-        self.set_default_size(860, 660)
+        self.set_default_size(900, 680)
         self._install_css()
         self._build_ui()
         self._populate_from_config()
         self._refresh_translations()
         self._update_step_nav()
+
+    def _is_supported_distro(self) -> bool:
+        return self.cfg.effective_family() in SUPPORTED_FAMILIES
 
     def _install_css(self) -> None:
         provider = Gtk.CssProvider()
@@ -142,7 +149,6 @@ class WizardWindow(Gtk.ApplicationWindow):
         return row
 
     def _build_ui(self) -> None:
-        # HeaderBar with prominent real-time EN / PT-BR switch button
         header = Gtk.HeaderBar()
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.header_title = Gtk.Label(xalign=0.0)
@@ -165,23 +171,29 @@ class WizardWindow(Gtk.ApplicationWindow):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.set_child(root)
 
-        # Step indicator bar
-        step_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        step_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         step_bar.set_margin_top(12)
         step_bar.set_margin_bottom(8)
         step_bar.set_margin_start(18)
         step_bar.set_margin_end(18)
         self.step_labels: list[Gtk.Label] = []
-        for key in ("step_1_title", "step_2_title", "step_3_title", "step_4_title"):
+        for idx in range(1, TOTAL_STEPS + 1):
             sl = Gtk.Label(xalign=0.0)
             sl.set_hexpand(True)
-            self._bind_text(sl.set_text, key)
+            self._bind_text(sl.set_text, f"step_{idx}_title")
             step_bar.append(sl)
             self.step_labels.append(sl)
         root.append(step_bar)
         root.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
-        # Validation error banner
+        self.unsupported_banner = Gtk.Label(xalign=0.0, wrap=True)
+        self.unsupported_banner.add_css_class("error-banner")
+        self.unsupported_banner.set_margin_start(18)
+        self.unsupported_banner.set_margin_end(18)
+        self.unsupported_banner.set_margin_top(6)
+        self.unsupported_banner.set_visible(False)
+        root.append(self.unsupported_banner)
+
         self.error_label = Gtk.Label(xalign=0.0, wrap=True)
         self.error_label.add_css_class("error-banner")
         self.error_label.set_margin_start(18)
@@ -190,19 +202,18 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.error_label.set_visible(False)
         root.append(self.error_label)
 
-        # Main stack
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self.stack.set_vexpand(True)
         self.stack.add_named(self._build_step1(), "step0")
         self.stack.add_named(self._build_step2(), "step1")
-        self.stack.add_named(self._build_step3(), "step2")
-        self.stack.add_named(self._build_step4(), "step3")
+        self.stack.add_named(self._build_step3_desktop(), "step2")
+        self.stack.add_named(self._build_step4_prefs(), "step3")
+        self.stack.add_named(self._build_step5_summary(), "step4")
         root.append(self.stack)
 
         root.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
-        # Bottom navigation bar
         nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         nav.set_margin_top(12)
         nav.set_margin_bottom(12)
@@ -341,11 +352,41 @@ class WizardWindow(Gtk.ApplicationWindow):
         box.append(w_gu)
         return sw
 
-    def _build_step3(self) -> Gtk.Widget:
+    def _build_step3_desktop(self) -> Gtk.Widget:
         sw, box = self._scrolled_page()
         hdr = Gtk.Label(xalign=0.0)
         hdr.add_css_class("step-header")
         self._bind_text(hdr.set_text, "step_3_title")
+        box.append(hdr)
+        box.append(self._make_note_label("desk_intro"))
+
+        w_hypr, self.desk_hypr_chk = self._make_check("desk_hyprland", "desk_hyprland_desc")
+        box.append(w_hypr)
+
+        w_cael, self.desk_cael_chk = self._make_check("desk_caelestia", "desk_caelestia_desc")
+        box.append(w_cael)
+
+        w_ww, self.desk_ww_chk = self._make_check("desk_waywallen", "desk_waywallen_desc")
+        box.append(w_ww)
+
+        w_kitty, self.desk_kitty_chk = self._make_check("desk_kitty", "desk_kitty_desc")
+        box.append(w_kitty)
+
+        w_sync, self.desk_sync_chk = self._make_check("desk_app_sync", "desk_app_sync_desc")
+        box.append(w_sync)
+
+        w_scripts, self.desk_scripts_chk = self._make_check("desk_scripts")
+        box.append(w_scripts)
+
+        w_wp, self.desk_wp_chk = self._make_check("desk_wallpaper")
+        box.append(w_wp)
+        return sw
+
+    def _build_step4_prefs(self) -> Gtk.Widget:
+        sw, box = self._scrolled_page()
+        hdr = Gtk.Label(xalign=0.0)
+        hdr.add_css_class("step-header")
+        self._bind_text(hdr.set_text, "step_4_title")
         box.append(hdr)
         box.append(self._make_note_label("pref_intro"))
 
@@ -363,8 +404,6 @@ class WizardWindow(Gtk.ApplicationWindow):
         box.append(w_gmon)
         w_core, self.mod_core_chk = self._make_check("pref_mod_core")
         box.append(w_core)
-        w_hb, self.mod_hyprbuild_chk = self._make_check("pref_mod_hyprbuild")
-        box.append(w_hb)
 
         box.append(self._make_section_label("pref_sys_section"))
         self.browser_dd, self.browser_codes = self._make_dropdown(
@@ -417,11 +456,11 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.dualboot_chk.connect("toggled", lambda btn: self.db_fields_box.set_sensitive(btn.get_active()))
         return sw
 
-    def _build_step4(self) -> Gtk.Widget:
+    def _build_step5_summary(self) -> Gtk.Widget:
         sw, box = self._scrolled_page()
         hdr = Gtk.Label(xalign=0.0)
         hdr.add_css_class("step-header")
-        self._bind_text(hdr.set_text, "step_4_title")
+        self._bind_text(hdr.set_text, "step_5_title")
         box.append(hdr)
         box.append(self._make_note_label("sum_intro"))
 
@@ -477,12 +516,19 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.drv_mh_chk.set_active(self.cfg.install_mangohud)
         self.drv_utils_chk.set_active(self.cfg.install_gaming_utils)
 
+        self.desk_hypr_chk.set_active(self.cfg.install_hyprland_stack)
+        self.desk_cael_chk.set_active(self.cfg.install_caelestia_shell)
+        self.desk_ww_chk.set_active(self.cfg.install_waywallen)
+        self.desk_kitty_chk.set_active(self.cfg.install_kitty_config)
+        self.desk_sync_chk.set_active(self.cfg.install_app_theme_sync)
+        self.desk_scripts_chk.set_active(self.cfg.install_desktop_scripts)
+        self.desk_wp_chk.set_active(self.cfg.install_default_wallpaper)
+
         self.mod_desk_chk.set_active(self.cfg.install_desktop_tools)
         self.mod_snap_chk.set_active(self.cfg.install_snapshots)
-        self.snap_warn_lbl.set_visible(self.profile.root_fstype != "btrfs")
+        self.snap_warn_lbl.set_visible(self.profile.root_fstype != "btrfs" or self.cfg.effective_family() != "fedora")
         self.mod_gmon_chk.set_active(self.cfg.install_game_monitor)
         self.mod_core_chk.set_active(self.cfg.install_core_shadow)
-        self.mod_hyprbuild_chk.set_active(self.cfg.build_hyprland_source)
 
         self.browser_dd.set_selected(self.browser_codes.index(self.cfg.browser))
         self.opt_cli_chk.set_active(self.cfg.install_extra_cli)
@@ -527,11 +573,18 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.cfg.install_mangohud = self.drv_mh_chk.get_active()
         self.cfg.install_gaming_utils = self.drv_utils_chk.get_active()
 
+        self.cfg.install_hyprland_stack = self.desk_hypr_chk.get_active()
+        self.cfg.install_caelestia_shell = self.desk_cael_chk.get_active()
+        self.cfg.install_waywallen = self.desk_ww_chk.get_active()
+        self.cfg.install_kitty_config = self.desk_kitty_chk.get_active()
+        self.cfg.install_app_theme_sync = self.desk_sync_chk.get_active()
+        self.cfg.install_desktop_scripts = self.desk_scripts_chk.get_active()
+        self.cfg.install_default_wallpaper = self.desk_wp_chk.get_active()
+
         self.cfg.install_desktop_tools = self.mod_desk_chk.get_active()
         self.cfg.install_snapshots = self.mod_snap_chk.get_active()
         self.cfg.install_game_monitor = self.mod_gmon_chk.get_active()
         self.cfg.install_core_shadow = self.mod_core_chk.get_active()
-        self.cfg.build_hyprland_source = self.mod_hyprbuild_chk.get_active()
 
         self.cfg.browser = self.browser_codes[self.browser_dd.get_selected()]
         self.cfg.install_extra_cli = self.opt_cli_chk.get_active()
@@ -554,13 +607,19 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.lang_btn.set_label(self.tr.t("lang_toggle_btn"))
         self.lang_btn.set_tooltip_text(self.tr.t("lang_toggle_tooltip"))
         self.distro_value_lbl.set_text(format_distro_summary(self.profile, self.tr))
+        supported = self._is_supported_distro()
+        self.unsupported_banner.set_visible(not supported)
+        if not supported:
+            self.unsupported_banner.set_text(
+                self.tr.t("hw_distro_unsupported_banner", name=self.profile.distro_name)
+            )
         if self.profile.monitors:
             self.mon_detected_lbl.set_text("\n".join(m.summary() for m in self.profile.monitors))
         else:
             self.mon_detected_lbl.set_text(self.tr.t("hw_mon_none"))
         self._update_apply_button_label()
         self.status_lbl.set_text(self.tr.t(self._status_key, **self._status_kwargs))
-        if self._step_index == 3:
+        if self._step_index == LAST_STEP:
             self._rebuild_summary_preview()
 
     def _update_apply_button_label(self) -> None:
@@ -584,6 +643,7 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.cfg.dry_run = keep_dry
         self._populate_from_config()
         self._refresh_translations()
+        self._update_step_nav()
 
     def _update_step_nav(self) -> None:
         self.stack.set_visible_child_name(f"step{self._step_index}")
@@ -594,10 +654,10 @@ class WizardWindow(Gtk.ApplicationWindow):
                 lbl.set_text(self.tr.t(f"step_{idx + 1}_title"))
         self.redetect_btn.set_visible(self._step_index == 0)
         self.back_btn.set_sensitive(self._step_index > 0 and not self._running)
-        self.next_btn.set_visible(self._step_index < 3)
-        self.apply_btn.set_visible(self._step_index == 3)
-        self.apply_btn.set_sensitive(not self._running)
-        if self._step_index == 3:
+        self.next_btn.set_visible(self._step_index < LAST_STEP)
+        self.apply_btn.set_visible(self._step_index == LAST_STEP)
+        self.apply_btn.set_sensitive((not self._running) and self._is_supported_distro())
+        if self._step_index == LAST_STEP:
             self._rebuild_summary_preview()
 
     def _on_back(self, *_args: object) -> None:
@@ -611,12 +671,18 @@ class WizardWindow(Gtk.ApplicationWindow):
             return
         if not self._collect_into_config():
             return
-        if self._step_index < 3:
+        if self._step_index < LAST_STEP:
             self._step_index += 1
             self._update_step_nav()
 
     def _rebuild_summary_preview(self) -> None:
         if not self._collect_into_config():
+            return
+        if not self._is_supported_distro():
+            self._current_plan = []
+            self.plan_view.get_buffer().set_text(
+                self.tr.t("hw_distro_unsupported_banner", name=self.profile.distro_name)
+            )
             return
         self._current_plan = build_plan(self.cfg, self.tr, self.repo_dir)
         lines: list[str] = []
@@ -651,7 +717,7 @@ class WizardWindow(Gtk.ApplicationWindow):
     def _finish_run(self, ok: bool, dry_run: bool, err_msg: str, failed_idx: int, total: int) -> bool:
         self._running = False
         self.back_btn.set_sensitive(True)
-        self.apply_btn.set_sensitive(True)
+        self.apply_btn.set_sensitive(self._is_supported_distro())
         self.dry_run_chk.set_sensitive(True)
         self.lang_btn.set_sensitive(True)
         if ok:
@@ -666,7 +732,7 @@ class WizardWindow(Gtk.ApplicationWindow):
         return False
 
     def _on_apply(self, *_args: object) -> None:
-        if self._running:
+        if self._running or not self._is_supported_distro():
             return
         if not self._collect_into_config():
             return

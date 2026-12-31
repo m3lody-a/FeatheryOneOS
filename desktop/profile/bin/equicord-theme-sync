@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Sync the active Caelestia Material You palette to Equicord, Vesktop, or Vencord QuickCSS."""
+
+import json
+import os
+from pathlib import Path
+
+BEGIN_MARK = "/* BEGIN FEATHERYONE CAELESTIA PALETTE */"
+END_MARK = "/* END FEATHERYONE CAELESTIA PALETTE */"
+
+
+def candidate_dirs() -> list[Path]:
+    home = Path.home()
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+    return [
+        cfg / "Equicord",
+        cfg / "equicord",
+        cfg / "vesktop",
+        cfg / "Vencord",
+        home / ".var/app/dev.vencord.Vesktop/config/vesktop",
+        home / ".var/app/io.github.equicord.equibop/config/equibop",
+    ]
+
+
+def build_css(colours: dict) -> str:
+    def h(k: str, fb: str = "000000") -> str:
+        return "#" + str(colours.get(k, fb)).lstrip("#")
+
+    return "\n".join(
+        [
+            BEGIN_MARK,
+            ":root, .theme-dark, .theme-light {",
+            f"  --background-primary: {h('surface')};",
+            f"  --background-secondary: {h('surfaceContainerLow')};",
+            f"  --background-secondary-alt: {h('surfaceContainer')};",
+            f"  --background-tertiary: {h('surfaceContainerLowest')};",
+            f"  --background-floating: {h('surfaceContainerHigh')};",
+            f"  --background-accent: {h('primaryContainer')};",
+            f"  --channeltextarea-background: {h('surfaceContainer')};",
+            f"  --text-normal: {h('onSurface')};",
+            f"  --text-muted: {h('onSurfaceVariant')};",
+            f"  --text-link: {h('primary')};",
+            f"  --header-primary: {h('onSurface')};",
+            f"  --header-secondary: {h('onSurfaceVariant')};",
+            f"  --interactive-normal: {h('onSurfaceVariant')};",
+            f"  --interactive-hover: {h('onSurface')};",
+            f"  --interactive-active: {h('primary')};",
+            f"  --brand-experiment: {h('primary')};",
+            f"  --brand-500: {h('primary')};",
+            f"  --brand-560: {h('primaryContainer')};",
+            f"  --status-danger: {h('error')};",
+            f"  --scrollbar-thin-thumb: {h('primaryContainer')};",
+            f"  --scrollbar-auto-thumb: {h('primaryContainer')};",
+            "}",
+            END_MARK,
+        ]
+    )
+
+
+def merge_quick_css(existing: str, block: str) -> str:
+    if BEGIN_MARK in existing and END_MARK in existing:
+        before, _, rest = existing.partition(BEGIN_MARK)
+        _, _, after = rest.partition(END_MARK)
+        merged = before.rstrip() + ("\n\n" if before.strip() else "") + block + after
+        return merged.rstrip() + "\n"
+    if existing.strip():
+        return existing.rstrip() + "\n\n" + block + "\n"
+    return block + "\n"
+
+
+def main() -> int:
+    scheme_path = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state")) / "caelestia/scheme.json"
+    if not scheme_path.is_file():
+        print("equicord-theme-sync: scheme.json not found; skipping")
+        return 0
+
+    targets = [d for d in candidate_dirs() if d.is_dir()]
+    if not targets:
+        print("equicord-theme-sync: no Equicord/Vesktop/Vencord config directory found; skipping")
+        return 0
+
+    colours = json.loads(scheme_path.read_text(encoding="utf-8")).get("colours") or {}
+    block = build_css(colours)
+    updated = 0
+
+    for base in targets:
+        css_path = base / "settings" / "quickCss.css"
+        css_path.parent.mkdir(parents=True, exist_ok=True)
+        old = css_path.read_text(encoding="utf-8") if css_path.is_file() else ""
+        new = merge_quick_css(old, block)
+        if new != old:
+            tmp = css_path.with_suffix(".css.tmp")
+            tmp.write_text(new, encoding="utf-8")
+            os.replace(tmp, css_path)
+            updated += 1
+
+    print(f"equicord-theme-sync: updated {updated} client(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

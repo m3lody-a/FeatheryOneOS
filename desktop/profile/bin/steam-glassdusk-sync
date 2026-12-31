@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""Sync the active Caelestia palette to the Steam Millennium Glass Dusk theme.
+
+Supports both dark and light modes, rewriting Glass Dusk CSS variables and
+generating light-mode neutral conversions inside the theme directory. Exits
+cleanly if Glass Dusk or scheme.json is not installed.
+"""
+
+import colorsys
+import json
+import os
+import re
+from pathlib import Path
+
+HOME = Path.home()
+THEME = HOME / ".local/share/Steam/millennium/themes/glass-dusk"
+GEN_DIR = "css/caelestia/css"
+GENERATED = ("steam.css", "shared.css", "plugins.css", "bigpicture.css")
+SCHEME = Path(os.environ.get("XDG_STATE_HOME") or (HOME / ".local/state")) / "caelestia/scheme.json"
+BASE_URL = "https://millennium.host/v1/themes/glass-dusk/"
+TRANSFORM_JS = HOME / ".local/share/steam-glassdusk-sync/transform.js"
+
+# Runtime contrast helper for light mode on Steam client and web pages.
+FIX_JS = r"""
+globalThis.__caelestiaFix = globalThis.__caelestiaFix || ((pal, islands) => {
+  const touched = [];
+  const rgb = s => { const m = s && s.match(/rgba?\(([^)]+)\)/); if (!m) return null;
+    const p = m[1].split(/[\s,\/]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; };
+  const lin = v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+  const L = c => .2126 * lin(c[0]) + .7152 * lin(c[1]) + .0722 * lin(c[2]);
+  const ratio = (a, b) => { const x = L(a), y = L(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+  const sat = c => { const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]); return mx ? (mx - mn) / mx : 0; };
+  const hex = h => [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+  const INK = hex(pal.onSurface), PRI = hex(pal.primary), SURF = hex(pal.surfaceContainerHigh), BASE = hex(pal.surface);
+  const css = c => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+  const set = (el, prop, val) => { el.style.setProperty(prop, val, 'important'); touched.push([el, prop]); };
+  const big = e => { const r = e.getBoundingClientRect(); return r.width > 72 && r.height > 72; };
+  const hasArt = el => el.matches('img,video,canvas') || [...el.querySelectorAll('video, canvas, img')].some(big);
+  const OVER_ART = '[class*="gd-cont"], [class*="gd-peek"], [class*="gd-still"], #gd-art, #gd-login-wall';
+  const overArt = el => {
+    if (el.closest(OVER_ART)) return true;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return false;
+    const stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    const i = stack.indexOf(el);
+    return stack.slice(i < 0 ? 0 : i + 1).some(e => e.matches('img,video,canvas') && big(e)
+      || /url\(/.test(getComputedStyle(e).backgroundImage) && big(e));
+  };
+  const opacityOf = el => { let o = 1; for (let e = el, n = 0; e && e.nodeType === 1 && n < 8; e = e.parentElement, n++) o *= +getComputedStyle(e).opacity; return o; };
+  const bgOf = el => {
+    for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+      const cs = getComputedStyle(e);
+      if (/url\(/.test(cs.backgroundImage)) return null;
+      const c = rgb(cs.backgroundColor);
+      if (c && c[3] >= .6) return c;
+    }
+    return BASE;
+  };
+  const island = el => {
+    const cs = getComputedStyle(el), c = rgb(cs.backgroundColor);
+    const grad = cs.backgroundImage.startsWith('linear-gradient') && !/url\(/.test(cs.backgroundImage);
+    const dark = x => x && L(x) < .13 && sat(x) < .4;
+    const gradDark = grad && (cs.backgroundImage.match(/rgba?\([^)]+\)/g) || []).every(s => { const x = rgb(s); return !x || x[3] < .05 || dark(x); });
+    if ((c && c[3] >= .5 && dark(c)) || gradDark) {
+      if (el.offsetWidth * el.offsetHeight < 16 || hasArt(el)) return;
+      if (gradDark) set(el, 'background-image', 'none');
+      set(el, 'background-color', css(SURF));
+    }
+  };
+  const text = el => {
+    if (![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) return;
+    const c = rgb(getComputedStyle(el).color); if (!c) return;
+    const bg = bgOf(el); if (!bg || L(bg) < .35) return;
+    const a = c[3] * opacityOf(el);
+    const eff = [0, 1, 2].map(k => c[k] * a + bg[k] * (1 - a));
+    const colourful = sat(c) > .35;
+    if (ratio(eff, bg) >= (colourful ? 3 : 4.5)) return;
+    if (overArt(el)) return;
+    set(el, 'color', css(colourful ? PRI : INK));
+    if (a < .55 && getComputedStyle(el).opacity < .55) set(el, 'opacity', '.8');
+  };
+  const run = root => {
+    const els = root.nodeType === 1 ? [root, ...root.querySelectorAll('*')] : [];
+    if (islands) els.forEach(island);
+    els.forEach(text);
+  };
+  let pending = new Set(), timer = 0;
+  const mo = new MutationObserver(list => {
+    for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1) pending.add(n);
+    if (!timer) timer = setTimeout(() => { timer = 0; const b = pending; pending = new Set(); b.forEach(n => n.isConnected && run(n)); }, 250);
+  });
+  const start = () => { run(document.body); mo.observe(document.body, { childList: true, subtree: true }); };
+  if (document.body) start(); else addEventListener('DOMContentLoaded', start);
+  return { undo() { mo.disconnect(); clearTimeout(timer); for (const [el, p] of touched) el.style.removeProperty(p); touched.length = 0; } };
+});
+"""
+
+WEB_JS = """// Generated by ~/.local/bin/steam-glassdusk-sync for Steam web pages (light mode).
+%s
+(() => {
+  const SCHEME = %s;
+  if (SCHEME.mode !== 'light' || location.hostname.endsWith('steamcommunity.com')) return;
+  globalThis.__caelestiaFix(SCHEME.colours, true);
+})();
+"""
+
+LIVE_JS = """// Generated by ~/.local/bin/steam-glassdusk-sync for live Caelestia palette reloads.
+(() => {
+  const BASE = '%s';
+  const T = globalThis.__cstTransform;
+  const templates = new Map();
+  let last = null, scheme = null, observer = null, queued = 0;
+
+  const keyOf = s => s.href || ('inline:' + ((s.ownerNode && s.ownerNode.textContent) || '').length);
+  const steamSheets = () => [...document.styleSheets].filter(s => {
+    const node = s.ownerNode;
+    if (!node || (node.id && /^(caelestia|Millennium|RootColors)/.test(node.id))) return false;
+    if ((s.href || '').includes('millennium.host')) return false;
+    if (node.tagName === 'STYLE' && node.id) return false;
+    try { return !!s.cssRules; } catch (e) { return false; }
+  });
+  const firstThemeNode = () => [...document.querySelectorAll('link[rel="stylesheet"], style')]
+    .find(n => (n.href || '').includes('millennium.host') || /^(RootColors|MillenniumSlider)/.test(n.id || ''));
+
+  let fixer = null, fixedFor = '';
+  const paintSteam = () => {
+    if (!T || !scheme || scheme.mode !== 'light') {
+      const old = document.getElementById('caelestia-steam-light');
+      if (old) old.remove();
+      if (observer) { observer.disconnect(); observer = null; }
+      if (fixer) { fixer.undo(); fixer = null; fixedFor = ''; }
+      return;
+    }
+    if (fixedFor !== last && globalThis.__caelestiaFix) {
+      if (fixer) fixer.undo();
+      fixedFor = last;
+      setTimeout(() => { fixer = globalThis.__caelestiaFix(scheme.colours, false); }, 150);
+    }
+    let css = '';
+    for (const s of steamSheets()) {
+      const k = keyOf(s);
+      if (!templates.has(k)) { try { templates.set(k, T.compile(s.cssRules)); } catch (e) { templates.set(k, null); } }
+      const t = templates.get(k);
+      if (t) css += T.render(t, scheme.colours) + '\\n';
+    }
+    let el = document.getElementById('caelestia-steam-light');
+    if (!el) {
+      el = document.createElement('style');
+      el.id = 'caelestia-steam-light';
+      const before = firstThemeNode();
+      if (before && before.parentNode) before.parentNode.insertBefore(el, before);
+      else (document.head || document.documentElement).appendChild(el);
+    }
+    if (el.textContent !== css) el.textContent = css;
+    if (!observer && document.head) {
+      observer = new MutationObserver(list => {
+        if (!list.some(m => [...m.addedNodes].some(n => n.tagName === 'LINK' || (n.tagName === 'STYLE' && !n.id)))) return;
+        clearTimeout(queued);
+        queued = setTimeout(paintSteam, 300);
+      });
+      observer.observe(document.head, { childList: true });
+    }
+  };
+
+  const apply = async () => {
+    try {
+      const r = await fetch(BASE + 'css/caelestia-palette.css?t=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) return;
+      const css = await r.text();
+      if (css === last) { paintSteam(); return; }
+      const first = last === null;
+      last = css;
+      const j = await fetch(BASE + 'css/caelestia-scheme.json?t=' + Date.now(), { cache: 'no-store' });
+      if (j.ok) scheme = await j.json();
+      let s = document.getElementById('caelestia-palette-live');
+      if (!s) {
+        s = document.createElement('style');
+        s.id = 'caelestia-palette-live';
+        (document.head || document.documentElement).appendChild(s);
+      }
+      s.textContent = css;
+      paintSteam();
+      if (first) return;
+      const v = Date.now();
+      for (const l of document.querySelectorAll('link[rel="stylesheet"]')) {
+        if (l.href.includes('/glass-dusk/css/caelestia/')) l.href = l.href.split('?')[0] + '?v=' + v;
+      }
+    } catch (e) {}
+  };
+  addEventListener('focus', apply);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) apply(); });
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', apply); else apply();
+})();
+""" % BASE_URL
+
+
+def hexrgb(c: str) -> tuple[int, int, int]:
+    c = c.lstrip("#")
+    return tuple(int(c[i : i + 2], 16) for i in (0, 2, 4))
+
+
+def mix(a: str, b: str, t: float) -> str:
+    return "#%02x%02x%02x" % tuple(round(x * t + y * (1 - t)) for x, y in zip(hexrgb(a), hexrgb(b)))
+
+
+def rgba(c: str, alpha: float) -> str:
+    r, g, b = hexrgb(c)
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
+def fmt_alpha(a: float) -> str:
+    return ("%.3f" % a).rstrip("0").rstrip(".") or "0"
+
+
+COLOR_RE = re.compile(
+    r"#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])"
+    r"|rgba?\(\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*[, ]\s*[\d.]+%?\s*(?:[,/]\s*[\d.]+%?\s*)?\)"
+    r"|\b(?:white|black)\b"
+)
+VAR_ALPHA_RE = re.compile(r"rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*(var\([^()]*\))\s*\)")
+DECL_RE = re.compile(r"([-\w]+)(\s*:\s*)([^;{}]*)")
+URL_RE = re.compile(r"url\([^)]*\)")
+
+TEXT_PROPS = {"color", "-webkit-text-fill-color", "caret-color"}
+SHADOW_PROPS = {"box-shadow", "text-shadow", "filter", "--gd-glass-shadow"}
+OVER_ART = re.compile(r"gd-cont|gd-peek|gd-still|gd-lw|gd-login|gd-art")
+
+
+def parse_color(tok: str) -> tuple[float, float, float, float]:
+    t = tok.lower()
+    if t == "white":
+        return 255, 255, 255, 1.0
+    if t == "black":
+        return 0, 0, 0, 1.0
+    if t.startswith("#"):
+        h = t[1:]
+        if len(h) in (3, 4):
+            h = "".join(ch * 2 for ch in h)
+        r, g, b = (int(h[i : i + 2], 16) for i in (0, 2, 4))
+        a = int(h[6:8], 16) / 255 if len(h) == 8 else 1.0
+        return r, g, b, a
+    nums = re.findall(r"[\d.]+%?", t)
+    vals = []
+    for i, n in enumerate(nums[:4]):
+        if n.endswith("%"):
+            f = float(n[:-1]) / 100
+            vals.append(f * 255 if i < 3 else f)
+        else:
+            vals.append(float(n))
+    if len(vals) == 3:
+        vals.append(1.0)
+    return vals[0], vals[1], vals[2], vals[3]
+
+
+def light_converter(c: dict):
+    h = lambda k: "#" + c[k].lstrip("#")
+    ink = hexrgb(h("onSurface"))
+    tiers = [
+        (0.08, hexrgb(h("surface"))),
+        (0.16, hexrgb(h("surfaceContainerLow"))),
+        (0.24, hexrgb(h("surfaceContainer"))),
+        (9.0, hexrgb(h("surfaceContainerHigh"))),
+    ]
+
+    def conv(tok: str, prop: str) -> str:
+        r, g, b, a = parse_color(tok)
+        _, light, sat = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+        if prop == "color":
+            if light > 0.6 and sat < 0.35:
+                return f"rgba({ink[0]}, {ink[1]}, {ink[2]}, {fmt_alpha(a)})"
+            return tok
+        if prop in SHADOW_PROPS:
+            if light < 0.5:
+                return f"rgba({round(r)}, {round(g)}, {round(b)}, {fmt_alpha(a * 0.45)})"
+            return tok
+        if light < 0.32:
+            nr, ng, nb = next(col for lim, col in tiers if light < lim)
+            return f"rgba({nr}, {ng}, {nb}, {fmt_alpha(a)})"
+        if light > 0.6 and sat < 0.35:
+            return f"rgba({ink[0]}, {ink[1]}, {ink[2]}, {fmt_alpha(a)})"
+        return tok
+
+    return conv
+
+
+def to_light(css: str, conv) -> str:
+    masks = []
+
+    def mask(m):
+        masks.append(m.group(0))
+        return f"\0{len(masks) - 1}\0"
+
+    text = re.sub(r"/\*.*?\*/", mask, css, flags=re.S)
+    text = URL_RE.sub(mask, text)
+
+    def convert(decl: str, over_art: bool) -> str:
+        m = DECL_RE.match(decl.lstrip())
+        if over_art or not m or not (COLOR_RE.search(m.group(3)) or VAR_ALPHA_RE.search(m.group(3))):
+            return decl
+        prop = m.group(1).lower()
+        kind = "color" if prop in TEXT_PROPS else prop
+        lead = decl[: len(decl) - len(decl.lstrip())]
+
+        def var_alpha(t):
+            out = conv(f"rgb({t.group(1)}, {t.group(2)}, {t.group(3)})", kind)
+            mm = re.match(r"rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)", out)
+            return f"rgba({mm.group(1)}, {mm.group(2)}, {mm.group(3)}, {t.group(4)})" if mm else t.group(0)
+
+        val = VAR_ALPHA_RE.sub(var_alpha, m.group(3))
+        val = COLOR_RE.sub(lambda t: conv(t.group(0), kind), val)
+        return lead + m.group(1) + m.group(2) + val + decl.lstrip()[m.end() :]
+
+    out, stack, last = [], [], 0
+    for m in re.finditer(r"[{};]", text):
+        seg = text[last : m.start()]
+        last = m.end()
+        if m.group() == "{":
+            stack.append(seg)
+            out.append(seg + "{")
+            continue
+        over_art = any(OVER_ART.search(s) for s in stack)
+        out.append((convert(seg, over_art) if stack else seg) + m.group())
+        if m.group() == "}" and stack:
+            stack.pop()
+    out.append(text[last:])
+    return re.sub(r"\0(\d+)\0", lambda u: masks[int(u.group(1))], "".join(out))
+
+
+def palette_css(c: dict, light: bool) -> str:
+    h = lambda k: "#" + c[k].lstrip("#")
+    pairs = {
+        "--gd-accent": h("primary"),
+        "--gd-house": h("primary"),
+        "--gd-accent-ink": h("onPrimary"),
+        "--gd-accent-2": h("secondary"),
+        "--gd-ink": h("onSurface"),
+        "--gd-ink-soft": h("onSurfaceVariant"),
+        "--gd-ink-faint": rgba(h("onSurfaceVariant"), 0.62 if light else 0.46),
+        "--gd-glass": h("surface"),
+        "--gd-card": h("surfaceContainerLow") if light else h("surfaceContainerLowest"),
+        "--gd-night": mix(h("primary"), h("surfaceContainerLowest"), 0.08 if light else 0.18),
+        "--gd-link": h("primary"),
+        "--gd-blur": "20px",
+    }
+    if light:
+        pairs["--gd-art-filter"] = "blur(60px) saturate(1.2) brightness(1.3)"
+        pairs["--gd-glass-fill"] = (
+            f'linear-gradient(150deg, color-mix(in srgb, {h("surface")} 94%, transparent), '
+            f'color-mix(in srgb, {h("surfaceContainerLow")} 90%, transparent))'
+        )
+    else:
+        pairs["--gd-glass-fill"] = (
+            f'linear-gradient(150deg, color-mix(in srgb, {h("surface")} 90%, transparent), '
+            f'color-mix(in srgb, {h("surfaceContainerLowest")} 88%, transparent))'
+        )
+    body = "\n".join(f"  {k}: {v} !important;" for k, v in pairs.items())
+    if light:
+        ink, soft = h("onSurface"), h("onSurfaceVariant")
+        extra = (
+            "#gd-art { filter: blur(60px) saturate(1.2) brightness(1.3) !important; }\n"
+            "body.DesktopUI > #gd-art.on { opacity: .25 !important; }\n"
+            "#gd-art.on { opacity: .22 !important; }\n"
+            f'body.DesktopUI::after {{ background: {rgba(h("surface"), 0.66)} !important; }}\n'
+            ":root { color-scheme: light; }\n"
+            f".BottomBar :is(div, span, a) {{ color: {soft} !important; }}\n"
+            f".BottomBar :is(div, span, a):hover {{ color: {ink} !important; }}\n"
+            "#store_header :is(.store_nav_bg, .store_nav, .store_nav_area) { background: transparent !important; background-image: none !important; }\n"
+            f"#store_header .store_nav :is(.tab, .tab > span, .pulldown, a) {{ color: {ink} !important; text-shadow: none !important; }}\n"
+            f"input::placeholder, textarea::placeholder {{ color: {soft} !important; opacity: 1 !important; }}\n"
+        )
+    else:
+        extra = (
+            "body.DesktopUI > #gd-art.on { opacity: .45 !important; }\n"
+            "#gd-art.on { opacity: .4 !important; }\n"
+            f'body.DesktopUI::after {{ background: {rgba(h("surfaceContainerLowest"), 0.6)} !important; }}\n'
+        )
+    mode_label = "light" if light else "dark"
+    return f"/* Generated by ~/.local/bin/steam-glassdusk-sync ({mode_label}). */\n:root {{\n{body}\n}}\n{extra}"
+
+
+def write_if_changed(path: Path, text: str) -> bool:
+    if path.exists() and path.read_text(encoding="utf-8") == text:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("." + path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+    return True
+
+
+def ensure_skin() -> bool:
+    p = THEME / "skin.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    gen = {f"css/{n}": f"{GEN_DIR}/{n}" for n in GENERATED}
+    patches = d.setdefault("Patches", [])
+    for patch in patches:
+        if patch.get("TargetCss") in gen:
+            patch["TargetCss"] = gen[patch["TargetCss"]]
+    for cond in d.get("Conditions", {}).values():
+        for value in cond.get("values", {}).values():
+            t = value.get("TargetCss")
+            if isinstance(t, dict) and t.get("src") in gen:
+                t["src"] = gen[t["src"]]
+    for w in (
+        {"MatchRegexString": ".*", "TargetCss": "css/caelestia-palette.css"},
+        {"MatchRegexString": ".*", "TargetJs": "js/caelestia-live.js"},
+    ):
+        if w not in patches:
+            patches.append(w)
+    d["Steam-WebKit"] = "css/webkit-caelestia.css"
+    d["webkitJS"] = "js/caelestia-web.js"
+    return write_if_changed(p, json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+
+
+def main() -> int:
+    if not (THEME / "skin.json").is_file():
+        print("steam-glassdusk-sync: Glass Dusk theme not installed; skipping")
+        return 0
+    if not SCHEME.is_file():
+        print("steam-glassdusk-sync: scheme.json not found; skipping")
+        return 0
+
+    scheme = json.loads(SCHEME.read_text(encoding="utf-8"))
+    colours = scheme["colours"]
+    light = scheme.get("mode") == "light"
+    conv = light_converter(colours) if light else None
+    style = (lambda css: to_light(css, conv)) if light else (lambda css: css)
+    changed = []
+
+    css = palette_css(colours, light)
+    if write_if_changed(THEME / "css/caelestia-palette.css", css):
+        changed.append("palette")
+    for name in GENERATED:
+        src = THEME / "css" / name
+        if not src.exists():
+            continue
+        text = src.read_text(encoding="utf-8").replace("url('../", "url('../../../").replace('url("../', 'url("../../../')
+        if write_if_changed(THEME / GEN_DIR / name, style(text)):
+            changed.append(name)
+    webkit_src = THEME / "css/webkit.css"
+    if webkit_src.exists():
+        if write_if_changed(THEME / "css/webkit-caelestia.css", css + "\n" + style(webkit_src.read_text(encoding="utf-8"))):
+            changed.append("webkit")
+    scheme_json = json.dumps(
+        {
+            "mode": "light" if light else "dark",
+            "colours": {k: v.lstrip("#") for k, v in colours.items()},
+        }
+    )
+    if write_if_changed(THEME / "css/caelestia-scheme.json", scheme_json):
+        changed.append("scheme")
+    transform = (
+        TRANSFORM_JS.read_text(encoding="utf-8")
+        if TRANSFORM_JS.exists()
+        else "/* transform.js not installed: native Steam CSS left unchanged */\n"
+    )
+    if write_if_changed(THEME / "js/caelestia-live.js", transform + "\n" + FIX_JS + "\n" + LIVE_JS):
+        changed.append("js")
+    if write_if_changed(THEME / "js/caelestia-web.js", WEB_JS % (FIX_JS, scheme_json)):
+        changed.append("web-js")
+    if ensure_skin():
+        changed.append("skin.json (restart Steam)")
+
+    mode_label = "light" if light else "dark"
+    print(f"steam-glassdusk-sync ({mode_label}): " + (", ".join(changed) + " updated" if changed else "no changes"))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

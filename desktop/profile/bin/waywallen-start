@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Launch Waywallen in headless wallpaper mode with OBS capture disabled and
+# AppImage FUSE fallback enabled when /dev/fuse is unavailable.
+set -euo pipefail
+
+export DISABLE_OBS_VKCAPTURE=1
+
+if [[ ! -e /dev/fuse ]]; then
+    export APPIMAGE_EXTRACT_AND_RUN=1
+fi
+
+waywallen_bin="$(command -v waywallen 2>/dev/null || true)"
+if [[ -z "$waywallen_bin" && -x /usr/local/bin/waywallen ]]; then
+    waywallen_bin="/usr/local/bin/waywallen"
+fi
+
+if [[ -z "$waywallen_bin" ]]; then
+    echo "waywallen-start: waywallen not installed; skipping"
+    exit 0
+fi
+
+exec "$waywallen_bin" --no-ui

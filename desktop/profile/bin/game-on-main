@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fallback wrapper for standalone games that do not advertise game window hints.
+if [ "$#" -eq 0 ]; then
+    echo 'Usage: game-on-main GAME [arguments...]' >&2
+    exit 2
+fi
+export HYPR_GAME=1
+exec "$@"

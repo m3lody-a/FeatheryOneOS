@@ -1,0 +1,7 @@
+[Unit]
+Description=Apply Caelestia palette to Steam Glass Dusk theme
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/steam-glassdusk-sync
+Nice=10

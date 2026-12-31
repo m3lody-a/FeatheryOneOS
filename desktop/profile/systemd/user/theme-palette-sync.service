@@ -1,0 +1,21 @@
+[Unit]
+Description=Apply Caelestia color palette across installed desktop apps
+After=graphical-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 0.3
+ExecStart=-%h/.local/bin/fastfetch-theme-sync
+ExecStart=-%h/.local/bin/helium-theme-sync
+ExecStart=-%h/.local/bin/spotify-theme-sync
+ExecStart=-%h/.local/bin/equicord-theme-sync
+ExecStart=-%h/.local/bin/cosmic-theme-sync
+ExecStart=-%h/.local/bin/steam-glassdusk-sync
+ExecStart=-%h/.local/bin/login-wallpaper-sync
+TimeoutStartSec=30
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target

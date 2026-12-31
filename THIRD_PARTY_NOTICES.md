@@ -2,9 +2,11 @@
 
 Everything not listed here is covered by [LICENSE.md](LICENSE.md).
 
-## Hyprland patch
+## Hyprland patches
 
-`build/patches/hyprland-screenshare-ds-stale.patch` changes Hyprland source code and is distributed under Hyprland's license.
+The patch files under `build/patches/` (`hyprland-screenshare-ds-stale.patch`,
+`hyprland-dnd-action-negotiation.patch`, `hyprland-dnd-drop-before-source.patch`) modify Hyprland
+source code (https://github.com/hyprwm/Hyprland) and are distributed under Hyprland's license.
 
 ```
 BSD 3-Clause License
@@ -40,7 +42,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## xdg-desktop-portal-hyprland patch
 
-`build/patches/xdph-reset-dmabuf-retries-on-resize.patch` changes xdg-desktop-portal-hyprland source code and is distributed under its license.
+`build/patches/xdph-reset-dmabuf-retries-on-resize.patch` modifies xdg-desktop-portal-hyprland
+source code (https://github.com/hyprwm/xdg-desktop-portal-hyprland) and is distributed under its
+license.
 
 ```
 BSD 3-Clause License
@@ -74,10 +78,31 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## Caelestia shell patch
+## Caelestia shell patches
 
-`desktop/nexus/nexus-registry.patch` changes files of the Caelestia shell (https://github.com/caelestia-dots/shell) and is distributed under the GNU General Public License v3.0, the same license as Caelestia.
+`desktop/nexus/nexus-registry.patch` and `desktop/profile/caelestia/patches/local.diff` modify
+files from the Caelestia shell (https://github.com/caelestia-dots/shell) and are distributed under
+the GNU General Public License v3.0, the same license as Caelestia.
 
-## Built from source
+## Default wallpapers
 
-`build/build.py` downloads and builds Hyprland, Quickshell and their dependencies from their upstream repositories. Their code is not included here and keeps its own licenses.
+`desktop/profile/wallpapers/featheryone-default.png` and
+`desktop/profile/wallpapers/featheryone-amber.png` are original artwork created for this project
+and dedicated to the public domain under CC0 1.0 Universal (CC0-1.0).
+
+## Upstream components fetched during installation
+
+`build/build.py` and the setup wizard download and build or install upstream projects from their
+official repositories. Their code and binaries are not bundled in this repository and keep their
+own licenses:
+
+- **Hyprland** and companion `hypr*` libraries / `aquamarine` (https://github.com/hyprwm/Hyprland): BSD-3-Clause
+- **Quickshell** (https://github.com/quickshell-mirror/quickshell): LGPL-3.0
+- **Caelestia shell** (https://github.com/caelestia-dots/shell) and **Caelestia CLI** (https://github.com/caelestia-dots/cli): GPL-3.0
+- **Waywallen** AppImage (https://github.com/waywallen/waywallen): MIT
+- **libcava** (https://github.com/LukashonakV/cava): MIT
+- **m3shapes** (https://github.com/soramanew/m3shapes): Apache-2.0
+- **Lua 5.5** (https://www.lua.org): MIT
+- **Material Symbols Rounded** font (https://github.com/google/material-design-icons): Apache-2.0
+- **Rubik** font (https://github.com/googlefonts/rubik): SIL Open Font License 1.1 (OFL-1.1)
+- **CaskaydiaCove Nerd Font** (https://github.com/ryanoasis/nerd-fonts): SIL Open Font License 1.1 (OFL-1.1)

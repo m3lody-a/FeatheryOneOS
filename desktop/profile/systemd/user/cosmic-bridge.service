@@ -1,0 +1,14 @@
+[Unit]
+Description=COSMIC settings and FileManager1 bridge for Hyprland
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=com.system76.CosmicSettingsDaemon
+ExecStart=%h/.local/bin/cosmic-bridge
+Restart=on-failure
+RestartSec=2
+Nice=10
+# Applications launched via FileManager1 inherit this cgroup, so keep memory uncapped.
+MemoryMax=infinity

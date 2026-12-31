@@ -103,9 +103,11 @@ def build_zip_bytes() -> bytes:
         "catalog.py",
         "cli.py",
         "detect.py",
+        "distro.py",
         "entry.py",
         "executor.py",
         "i18n.py",
+        "packages.json",
         "ui.py",
     ]
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:

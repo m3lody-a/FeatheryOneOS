@@ -1,0 +1,7 @@
+{
+    "theme": {
+        "enableDiscord": false,
+        "iconTheme": "breeze",
+        "postHook": "__HOME__/.local/bin/caelestia-kde-theme"
+    }
+}
