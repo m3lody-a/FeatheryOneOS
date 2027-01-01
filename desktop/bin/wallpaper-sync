@@ -21,4 +21,17 @@ for _ in 1 2 3 4 5; do
     [[ "$before" == "$after" ]] && break
     echo "wallpaper-sync: wallpaper changed during derivation ($before -> $after); redoing"
 done
+if [[ -f "$HOME/.local/share/waywallen/waywallen-v2.db" && -f "$HOME/.config/caelestia/shell.json" ]] \
+    && python3 -c 'import tomllib,sys; c=tomllib.load(open(sys.argv[1],"rb")); sys.exit(0 if c.get("global",{}).get("last_wallpaper") or any(v.get("last_wallpaper") for v in c.get("display",{}).values()) else 1)' "$HOME/.config/waywallen/config.toml" 2>/dev/null; then
+    python3 -c '
+import json, pathlib
+p = pathlib.Path.home() / ".config/caelestia/shell.json"
+d = json.loads(p.read_text(encoding="utf-8"))
+bg = d.get("background")
+if isinstance(bg, dict) and (bg.get("enabled") or bg.get("wallpaperEnabled")):
+    bg["enabled"] = False
+    bg["wallpaperEnabled"] = False
+    p.write_text(json.dumps(d, indent=4, ensure_ascii=False) + "\n", encoding="utf-8")
+' 2>/dev/null || true
+fi
 echo "wallpaper-sync: palette derived; apps follow via theme-palette-sync"

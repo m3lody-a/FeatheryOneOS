@@ -14,7 +14,13 @@ from installer.catalog import SetupConfig  # noqa: E402
 from installer.cli import format_distro_summary  # noqa: E402
 from installer.detect import SystemProfile, detect_system  # noqa: E402
 from installer.distro import SUPPORTED_FAMILIES  # noqa: E402
-from installer.executor import StepAction, build_plan, execute_plan  # noqa: E402
+from installer.executor import (  # noqa: E402
+    StepAction,
+    build_plan,
+    execute_plan,
+    trigger_logout,
+    trigger_reboot,
+)
 from installer.i18n import Translator  # noqa: E402
 
 
@@ -76,6 +82,7 @@ class WizardWindow(Gtk.ApplicationWindow):
         self._status_kwargs: dict[str, object] = {}
 
         self.set_default_size(900, 680)
+        self.connect("close-request", self._on_close_request)
         self._install_css()
         self._build_ui()
         self._populate_from_config()
@@ -380,6 +387,12 @@ class WizardWindow(Gtk.ApplicationWindow):
 
         w_wp, self.desk_wp_chk = self._make_check("desk_wallpaper")
         box.append(w_wp)
+
+        w_def_sess, self.desk_default_session_chk = self._make_check("desk_default_session", "desk_default_session_desc")
+        box.append(w_def_sess)
+
+        w_auto, self.desk_autologin_chk = self._make_check("desk_autologin", "desk_autologin_desc")
+        box.append(w_auto)
         return sw
 
     def _build_step4_prefs(self) -> Gtk.Widget:
@@ -528,6 +541,8 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.desk_sync_chk.set_active(self.cfg.install_app_theme_sync)
         self.desk_scripts_chk.set_active(self.cfg.install_desktop_scripts)
         self.desk_wp_chk.set_active(self.cfg.install_default_wallpaper)
+        self.desk_default_session_chk.set_active(self.cfg.set_default_session)
+        self.desk_autologin_chk.set_active(self.cfg.enable_autologin)
 
         self.mod_desk_chk.set_active(self.cfg.install_desktop_tools)
         self.mod_snap_chk.set_active(self.cfg.install_snapshots)
@@ -585,6 +600,8 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.cfg.install_app_theme_sync = self.desk_sync_chk.get_active()
         self.cfg.install_desktop_scripts = self.desk_scripts_chk.get_active()
         self.cfg.install_default_wallpaper = self.desk_wp_chk.get_active()
+        self.cfg.set_default_session = self.desk_default_session_chk.get_active()
+        self.cfg.enable_autologin = self.desk_autologin_chk.get_active()
 
         self.cfg.install_desktop_tools = self.mod_desk_chk.get_active()
         self.cfg.install_snapshots = self.mod_snap_chk.get_active()
@@ -719,8 +736,72 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.status_lbl.set_text(self.tr.t(self._status_key, **self._status_kwargs))
         return False
 
+    def _on_close_request(self, *_args: object) -> bool:
+        return self._running
+
+    def _show_completion_dialog(self) -> None:
+        dlg = Gtk.Window(transient_for=self, modal=True, resizable=False)
+        dlg.set_title(self.tr.t("done_dialog_title"))
+        dlg.set_default_size(480, -1)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box.set_margin_top(20)
+        box.set_margin_bottom(18)
+        box.set_margin_start(22)
+        box.set_margin_end(22)
+        dlg.set_child(box)
+
+        title_lbl = Gtk.Label(xalign=0.0, wrap=True)
+        title_lbl.add_css_class("step-header")
+        title_lbl.set_text(self.tr.t("done_dialog_title"))
+        box.append(title_lbl)
+
+        body_key = "done_dialog_body_default" if self.cfg.set_default_session else "done_dialog_body_manual"
+        body_lbl = Gtk.Label(xalign=0.0, wrap=True)
+        body_lbl.set_text(self.tr.t(body_key))
+        box.append(body_lbl)
+
+        err_lbl = Gtk.Label(xalign=0.0, wrap=True)
+        err_lbl.add_css_class("error-banner")
+        err_lbl.set_visible(False)
+        box.append(err_lbl)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        btn_row.set_halign(Gtk.Align.END)
+
+        later_btn = Gtk.Button(label=self.tr.t("btn_later"))
+        later_btn.connect("clicked", lambda *_: dlg.close())
+        btn_row.append(later_btn)
+
+        logout_btn = Gtk.Button(label=self.tr.t("btn_logout_now"))
+
+        def _do_logout(*_args: object) -> None:
+            ok_act, err = trigger_logout()
+            if not ok_act:
+                err_lbl.set_text(self.tr.t("err_power_action", action=self.tr.t("btn_logout_now"), error=err))
+                err_lbl.set_visible(True)
+
+        logout_btn.connect("clicked", _do_logout)
+        btn_row.append(logout_btn)
+
+        reboot_btn = Gtk.Button(label=self.tr.t("btn_reboot_now"))
+        reboot_btn.add_css_class("suggested-action")
+
+        def _do_reboot(*_args: object) -> None:
+            ok_act, err = trigger_reboot()
+            if not ok_act:
+                err_lbl.set_text(self.tr.t("err_power_action", action=self.tr.t("btn_reboot_now"), error=err))
+                err_lbl.set_visible(True)
+
+        reboot_btn.connect("clicked", _do_reboot)
+        btn_row.append(reboot_btn)
+
+        box.append(btn_row)
+        dlg.present()
+
     def _finish_run(self, ok: bool, dry_run: bool, err_msg: str, failed_idx: int, total: int) -> bool:
         self._running = False
+        self.close_btn.set_sensitive(True)
         self.back_btn.set_sensitive(True)
         self.apply_btn.set_sensitive(self._is_supported_distro())
         self.dry_run_chk.set_sensitive(True)
@@ -728,13 +809,20 @@ class WizardWindow(Gtk.ApplicationWindow):
         if ok:
             self.progress_bar.set_fraction(1.0)
             self.progress_bar.set_text("100%")
-            self._status_key = "sum_status_done_dry" if dry_run else "sum_status_done_real"
+            if dry_run:
+                self._status_key = "sum_status_done_dry"
+            elif self.cfg.set_default_session:
+                self._status_key = "sum_status_done_default"
+            else:
+                self._status_key = "sum_status_done_real"
             self._status_kwargs = {}
         else:
             short_err = err_msg if len(err_msg) <= 140 else f"{err_msg[:137]}..."
             self._status_key = "sum_status_failed"
             self._status_kwargs = {"idx": failed_idx, "total": total, "error": short_err}
         self.status_lbl.set_text(self.tr.t(self._status_key, **self._status_kwargs))
+        if ok and not dry_run:
+            self._show_completion_dialog()
         return False
 
     def _on_apply(self, *_args: object) -> None:
@@ -747,6 +835,7 @@ class WizardWindow(Gtk.ApplicationWindow):
         dry_run = self.cfg.dry_run
 
         self._running = True
+        self.close_btn.set_sensitive(False)
         self.back_btn.set_sensitive(False)
         self.apply_btn.set_sensitive(False)
         self.dry_run_chk.set_sensitive(False)

@@ -1,6 +1,7 @@
 """Unit tests for the FeatheryOneOS installer wizard."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from installer.catalog import (
     SetupConfig,
     build_fsr_env_content,
     build_fsr_wrapper_script,
+    build_monitor_preset_conf,
     needs_rpmfusion,
     resolve_distro_packages,
     resolve_dnf_packages,
@@ -28,10 +30,13 @@ from installer.distro import (
     classify_os_release,
     load_packages_catalog,
 )
+from installer.dm import apply_login_session_root, detect_display_manager, upsert_ini_keys
 from installer.executor import (
+    _install_desktop_profile,
     _update_dualboot_toml,
     backup_existing_paths,
     build_plan,
+    configure_login_session,
     execute_plan,
     is_valid_repo_dir,
     restore_backup,
@@ -255,6 +260,8 @@ class InstallerTests(unittest.TestCase):
                 self.assertIn("toolchain_check", keys)
                 self.assertIn("stack_build", keys)
                 self.assertIn("desktop_profile", keys)
+                self.assertIn("login_session", keys)
+                self.assertIn("game_monitor", keys)
                 logs: list[str] = []
                 execute_plan(plan, dry_run=True, on_log=logs.append)
                 self.assertFalse(fake_home.exists(), f"Dry-run touched home for {did}")
@@ -285,6 +292,136 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(chosen, bdir)
             self.assertEqual(hypr_cfg.read_text(encoding="utf-8"), "-- original user config\n")
+
+    def test_monitor_preset_conf_connector_vs_model(self) -> None:
+        cfg_same = SetupConfig(monitor_connector="eDP-1", monitor_model="eDP-1", monitor_res="1920x1200", monitor_hz=60)
+        conf_same = build_monitor_preset_conf(cfg_same)
+        self.assertIn("monitor = eDP-1, 1920x1200@60", conf_same)
+        self.assertNotIn("desc:eDP-1", conf_same)
+
+        cfg_model = SetupConfig(monitor_connector="DP-1", monitor_model="27GP850", monitor_res="2560x1440", monitor_hz=165, enable_vrr=True)
+        conf_model = build_monitor_preset_conf(cfg_model)
+        self.assertIn("monitor = desc:27GP850, 2560x1440@165", conf_model)
+        self.assertIn("vrr = 1", conf_model)
+
+    def test_login_session_configuration_all_dms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # 1. SDDM with existing plasma state.conf and stale [Autologin] Session=hyprland
+            sddm_root = base / "sddm_root"
+            sddm_home = base / "sddm_home"
+            sddm_home.mkdir(parents=True)
+            (sddm_root / "etc/systemd/system").mkdir(parents=True)
+            (sddm_root / "etc/systemd/system/display-manager.service").symlink_to("/usr/lib/systemd/system/sddm.service")
+            (sddm_root / "var/lib/sddm").mkdir(parents=True)
+            (sddm_root / "var/lib/sddm/state.conf").write_text(
+                "[Last]\nSession=/usr/share/wayland-sessions/plasma.desktop\nUser=alice\n",
+                encoding="utf-8",
+            )
+            (sddm_root / "etc/sddm.conf").write_text("[Autologin]\nSession=hyprland\n", encoding="utf-8")
+            self.assertEqual(detect_display_manager(sddm_root), "sddm")
+            logs: list[str] = []
+            configure_login_session(
+                set_default=True,
+                autologin=False,
+                dry_run=False,
+                log=logs.append,
+                home_dir=sddm_home,
+                root_prefix=sddm_root,
+                username="alice",
+                uid=1000,
+            )
+            state_txt = (sddm_root / "var/lib/sddm/state.conf").read_text(encoding="utf-8")
+            self.assertIn("Session=/usr/share/wayland-sessions/featheryone.desktop", state_txt)
+            self.assertIn("User=alice", state_txt)
+            dropin_txt = (sddm_root / "etc/sddm.conf.d/60-featheryone.conf").read_text(encoding="utf-8")
+            self.assertIn("Session=featheryone", dropin_txt)
+            self.assertNotIn("User=", dropin_txt)
+            self.assertIn("Session=featheryone", (sddm_home / ".dmrc").read_text(encoding="utf-8"))
+
+            # Autologin enabled on SDDM
+            apply_login_session_root(sddm_root, "alice", 1000, set_default=True, autologin=True)
+            auto_txt = (sddm_root / "etc/sddm.conf.d/60-featheryone.conf").read_text(encoding="utf-8")
+            self.assertIn("User=alice", auto_txt)
+            self.assertIn("Session=featheryone", auto_txt)
+
+            # 2. GDM / AccountsService
+            gdm_root = base / "gdm_root"
+            (gdm_root / "etc/systemd/system").mkdir(parents=True)
+            (gdm_root / "etc/systemd/system/display-manager.service").symlink_to("/usr/lib/systemd/system/gdm.service")
+            (gdm_root / "var/lib/AccountsService/users").mkdir(parents=True)
+            (gdm_root / "var/lib/AccountsService/users/bob").write_text(
+                "[User]\nSession=gnome\nXSession=gnome\nSystemAccount=false\n",
+                encoding="utf-8",
+            )
+            (gdm_root / "etc/gdm").mkdir(parents=True)
+            apply_login_session_root(gdm_root, "bob", 1000, set_default=True, autologin=True)
+            acct_txt = (gdm_root / "var/lib/AccountsService/users/bob").read_text(encoding="utf-8")
+            self.assertIn("Session=featheryone", acct_txt)
+            self.assertIn("XSession=featheryone", acct_txt)
+            gdm_cfg = (gdm_root / "etc/gdm/custom.conf").read_text(encoding="utf-8")
+            self.assertIn("AutomaticLoginEnable=True", gdm_cfg)
+            self.assertIn("AutomaticLogin=bob", gdm_cfg)
+
+            # 3. LightDM
+            ldm_root = base / "ldm_root"
+            (ldm_root / "etc/systemd/system").mkdir(parents=True)
+            (ldm_root / "etc/systemd/system/display-manager.service").symlink_to("/usr/lib/systemd/system/lightdm.service")
+            apply_login_session_root(ldm_root, "carol", 1000, set_default=True, autologin=True)
+            ldm_txt = (ldm_root / "etc/lightdm/lightdm.conf.d/60-featheryone.conf").read_text(encoding="utf-8")
+            self.assertIn("user-session=featheryone", ldm_txt)
+            self.assertIn("autologin-user=carol", ldm_txt)
+
+            # 4. Plasma Login Manager
+            plm_root = base / "plm_root"
+            (plm_root / "etc/systemd/system").mkdir(parents=True)
+            (plm_root / "etc/systemd/system/display-manager.service").symlink_to("/usr/lib/systemd/system/plasmalogin.service")
+            apply_login_session_root(plm_root, "dana", 1000, set_default=True, autologin=True)
+            self.assertIn(
+                "Session=/usr/share/wayland-sessions/featheryone.desktop",
+                (plm_root / "var/lib/plasmalogin/state.conf").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "Session=featheryone.desktop",
+                (plm_root / "etc/plasmalogin.conf.d/60-featheryone.conf").read_text(encoding="utf-8"),
+            )
+
+    def test_desktop_profile_wallpaper_fallback_and_unit_guards(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            wants = fake_home / ".config/systemd/user/graphical-session.target.wants"
+            wants.mkdir(parents=True)
+            (wants / "noctalia-shell.service").symlink_to("../noctalia-shell.service")
+            (wants / "wallpaperengine.service").symlink_to("../wallpaperengine.service")
+
+            cfg = SetupConfig(distro_family="arch", distro_id="cachyos")
+            cfg.apply_profile("full")
+            logs: list[str] = []
+            _install_desktop_profile(cfg, repo_root, fake_home, False, logs.append)
+
+            shell_json = json.loads((fake_home / ".config/caelestia/shell.json").read_text(encoding="utf-8"))
+            self.assertTrue(shell_json["background"]["enabled"])
+            self.assertTrue(shell_json["background"]["wallpaperEnabled"])
+
+            noctalia_dropin = fake_home / ".config/systemd/user/noctalia-shell.service.d/featheryone-exclude.conf"
+            we_dropin = fake_home / ".config/systemd/user/wallpaperengine.service.d/featheryone-exclude.conf"
+            self.assertTrue(noctalia_dropin.is_file())
+            self.assertTrue(we_dropin.is_file())
+            self.assertIn("ConditionEnvironment=!FEATHERYONE_SESSION=1", noctalia_dropin.read_text(encoding="utf-8"))
+
+            wp_state = fake_home / ".local/state/caelestia/wallpaper/path.txt"
+            self.assertTrue(wp_state.is_file())
+
+    def test_upsert_ini_keys_preserves_comments(self) -> None:
+        raw = "# Header comment\n[Last]\n# keep me\nSession=old\nUser=alice\n\n[Other]\nKey=Val\n"
+        out = upsert_ini_keys(raw, "Last", {"Session": "new", "Extra": "1"})
+        self.assertIn("# Header comment", out)
+        self.assertIn("# keep me", out)
+        self.assertIn("Session=new", out)
+        self.assertIn("Extra=1", out)
+        self.assertIn("[Other]\nKey=Val", out)
 
     def test_sanitization_and_style_audit(self) -> None:
         import re

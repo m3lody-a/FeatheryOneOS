@@ -7,7 +7,7 @@ import sys
 from installer.catalog import SetupConfig
 from installer.detect import SystemProfile, detect_system
 from installer.distro import SUPPORTED_FAMILIES
-from installer.executor import build_plan, execute_plan
+from installer.executor import build_plan, execute_plan, trigger_logout, trigger_reboot
 from installer.i18n import Translator
 
 
@@ -169,6 +169,8 @@ def run_cli_wizard(
         cfg.install_app_theme_sync = _ask_bool(tr.t("desk_app_sync"), cfg.install_app_theme_sync, tr)
         cfg.install_desktop_scripts = _ask_bool(tr.t("desk_scripts"), cfg.install_desktop_scripts, tr)
         cfg.install_default_wallpaper = _ask_bool(tr.t("desk_wallpaper"), cfg.install_default_wallpaper, tr)
+        cfg.set_default_session = _ask_bool(tr.t("desk_default_session"), cfg.set_default_session, tr)
+        cfg.enable_autologin = _ask_bool(tr.t("desk_autologin"), cfg.enable_autologin, tr)
 
         print(f"\n--- {tr.t('step_4_title')} ---")
         cfg.install_desktop_tools = _ask_bool(tr.t("pref_mod_desktop"), cfg.install_desktop_tools, tr)
@@ -255,5 +257,19 @@ def run_cli_wizard(
         print(tr.t("sum_status_failed", idx="?", total=len(plan), error=str(exc)), file=sys.stderr)
         return 1
 
-    print("[100%] " + (tr.t("sum_status_done_dry") if cfg.dry_run else tr.t("sum_status_done_real")))
+    done_key = "sum_status_done_dry" if cfg.dry_run else ("sum_status_done_default" if cfg.set_default_session else "sum_status_done_real")
+    print("[100%] " + tr.t(done_key))
+    if not cfg.dry_run and not non_interactive:
+        try:
+            next_act = input(f"\n{tr.t('cli_prompt_next_action')}: ").strip().lower()
+        except EOFError:
+            next_act = ""
+        if next_act == "r":
+            ok_act, err = trigger_reboot()
+            if not ok_act:
+                print(tr.t("err_power_action", action=tr.t("btn_reboot_now"), error=err), file=sys.stderr)
+        elif next_act == "l":
+            ok_act, err = trigger_logout()
+            if not ok_act:
+                print(tr.t("err_power_action", action=tr.t("btn_logout_now"), error=err), file=sys.stderr)
     return 0

@@ -45,6 +45,8 @@ class SetupConfig:
     install_app_theme_sync: bool = True
     install_desktop_scripts: bool = True
     install_default_wallpaper: bool = True
+    set_default_session: bool = True
+    enable_autologin: bool = False
 
     # Step 4: Modules and Preferences
     install_desktop_tools: bool = True
@@ -106,18 +108,22 @@ class SetupConfig:
             self.install_app_theme_sync = True
             self.install_desktop_scripts = True
             self.install_default_wallpaper = True
+            self.set_default_session = True
             self.install_desktop_tools = True
-            self.install_game_monitor = False
+            self.install_game_monitor = True
             self.install_extra_cli = True
         elif name == "minimal":
             self.install_hyprland_stack = False
             self.install_caelestia_shell = False
             self.install_waywallen = False
+            self.set_default_session = False
+            self.enable_autologin = False
             self.install_kitty_config = True
             self.install_app_theme_sync = True
             self.install_desktop_scripts = True
             self.install_default_wallpaper = True
             self.install_desktop_tools = True
+            self.install_game_monitor = False
 
     def effective_family(self) -> str:
         if self.distro_family in SUPPORTED_FAMILIES:
@@ -317,7 +323,12 @@ toggle_hud=Shift_R+F12
 
 def build_monitor_preset_conf(cfg: SetupConfig) -> str:
     w, h = cfg.parse_resolution()
-    target = f"desc:{cfg.monitor_model}" if cfg.monitor_model else (cfg.monitor_connector or "")
+    model = cfg.monitor_model.strip()
+    conn = cfg.monitor_connector.strip()
+    if model and model != conn:
+        target = f"desc:{model}"
+    else:
+        target = conn or model
     vrr_val = "1" if cfg.enable_vrr else "0"
     bitdepth = ", bitdepth, 10" if cfg.enable_hdr else ""
     cm = ", cm, hdr" if cfg.enable_hdr else ""

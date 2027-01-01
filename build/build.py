@@ -31,11 +31,37 @@ LOCK = SCRIPT_DIR / "versions.lock"
 PATCHES = SCRIPT_DIR / "patches"
 
 
+def _invoking_user() -> pwd.struct_passwd | None:
+    """When running as root via sudo/pkexec, return the original user's passwd entry."""
+    if os.geteuid() != 0:
+        return None
+    ident = os.environ.get("SUDO_USER") or os.environ.get("PKEXEC_UID")
+    if not ident:
+        return None
+    try:
+        pw = pwd.getpwuid(int(ident)) if ident.isdigit() else pwd.getpwnam(ident)
+    except (KeyError, ValueError):
+        return None
+    return pw if pw.pw_uid != 0 else None
+
+
+def _effective_home() -> Path:
+    pw = _invoking_user()
+    if pw is not None:
+        return Path(pw.pw_dir)
+    env_home = os.environ.get("HOME")
+    if env_home:
+        return Path(env_home).expanduser()
+    return Path.home()
+
+
 def _default_work_base() -> Path:
     override = os.environ.get("FEATHERY_BUILD_DIR")
     if override:
         return Path(override).expanduser()
-    cache_home = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    home = _effective_home()
+    env_cache = os.environ.get("XDG_CACHE_HOME")
+    cache_home = Path(env_cache) if (env_cache and _invoking_user() is None) else (home / ".cache")
     return cache_home / "featheryone" / "build"
 
 
@@ -43,7 +69,7 @@ WORK_BASE = _default_work_base()
 WORKTREES = WORK_BASE / ".worktrees"
 SNAPSHOT = "/usr/local/bin/featheryone-snapshot"
 ENV = dict(os.environ)
-LOCAL_BIN = str(Path.home() / ".local/bin")
+LOCAL_BIN = str(_effective_home() / ".local/bin")
 for var, val in (
     ("PKG_CONFIG_PATH", "/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig"),
     ("CMAKE_PREFIX_PATH", "/usr/local:/usr/local/lib64/cmake:/usr/local/lib64"),
@@ -67,9 +93,19 @@ if "CXX" not in ENV and shutil.which("g++-16"):
 
 
 def _query_qt6(prop: str, fallbacks: tuple[str, ...]) -> str:
-    for tool in ("qtpaths6", "qtpaths-qt6", "qmake6"):
-        if shutil.which(tool):
-            cmd = [tool, "--query", prop] if "qtpaths" in tool else [tool, "-query", prop]
+    tools = (
+        "qtpaths6",
+        "qtpaths-qt6",
+        "/usr/lib/qt6/bin/qtpaths",
+        "/usr/lib64/qt6/bin/qtpaths",
+        "qmake6",
+        "/usr/lib/qt6/bin/qmake6",
+        "/usr/lib64/qt6/bin/qmake6",
+    )
+    for tool in tools:
+        exe = tool if tool.startswith("/") and Path(tool).is_file() else shutil.which(tool)
+        if exe:
+            cmd = [exe, "--query", prop] if "qtpaths" in Path(exe).name else [exe, "-query", prop]
             res = subprocess.run(cmd, capture_output=True, text=True, check=False, env=ENV)
             if res.returncode == 0 and res.stdout.strip():
                 val = res.stdout.strip().splitlines()[0].strip()
@@ -164,20 +200,6 @@ def select(lock: dict, names: list[str], *, include_all: bool = False) -> list[d
     if missing:
         raise SystemExit(f"component(s) not in the lock: {', '.join(missing)}")
     return [c for c in comps if c["name"] in names]
-
-
-def _invoking_user() -> pwd.struct_passwd | None:
-    """When running as root via sudo/pkexec, return the original user's passwd entry."""
-    if os.geteuid() != 0:
-        return None
-    ident = os.environ.get("SUDO_USER") or os.environ.get("PKEXEC_UID")
-    if not ident:
-        return None
-    try:
-        pw = pwd.getpwuid(int(ident)) if ident.isdigit() else pwd.getpwnam(ident)
-    except (KeyError, ValueError):
-        return None
-    return pw if pw.pw_uid != 0 else None
 
 
 def _chown_to_invoking_user(path: Path) -> None:
@@ -519,7 +541,16 @@ def ensure_local_system_integration(destdir: str | None = None) -> None:
     session_wrapper = (
         "#!/bin/sh\n"
         'export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"\n'
-        f'exec "{exec_bin}" "$@"\n'
+        "export FEATHERYONE_SESSION=1\n"
+        "if command -v systemctl >/dev/null 2>&1; then\n"
+        '    systemctl --user set-environment FEATHERYONE_SESSION=1 PATH="$PATH" >/dev/null 2>&1 || true\n'
+        "fi\n"
+        f'"{exec_bin}" "$@"\n'
+        "rc=$?\n"
+        "if command -v systemctl >/dev/null 2>&1; then\n"
+        "    systemctl --user unset-environment FEATHERYONE_SESSION >/dev/null 2>&1 || true\n"
+        "fi\n"
+        "exit $rc\n"
     )
     wrapper_path = f"{prefix}/usr/local/bin/featheryone-session"
     run_step(
@@ -549,7 +580,10 @@ def _sync_user_shell_config(c: dict) -> None:
     if not sync_dst:
         return
     src = Path("/etc/xdg/quickshell/caelestia")
-    dst = Path(sync_dst).expanduser()
+    if sync_dst.startswith("~/"):
+        dst = _effective_home() / sync_dst[2:]
+    else:
+        dst = Path(sync_dst).expanduser()
     if not src.is_dir():
         return
     dst.parent.mkdir(parents=True, exist_ok=True)

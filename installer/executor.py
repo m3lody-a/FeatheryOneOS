@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import datetime as dt
+import getpass
 import io
 import json
 import os
 from pathlib import Path
+import pkgutil
+import pwd
 import re
 import shlex
 import shutil
@@ -36,6 +39,7 @@ from installer.distro import (
     check_build_toolchain,
     check_hyprland_pkg_versions,
 )
+from installer.dm import apply_login_session_root, detect_display_manager
 from installer.i18n import Translator
 
 
@@ -56,9 +60,22 @@ def _timestamp() -> str:
     return dt.datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
-RELEASE_TAG = "v2.1.1"
+RELEASE_TAG = "v2.1.2"
 REPO_URL = "https://github.com/m3lody-a/FeatheryOneOS.git"
 TARBALL_URL = f"https://github.com/m3lody-a/FeatheryOneOS/archive/refs/tags/{RELEASE_TAG}.tar.gz"
+
+CONFLICTING_USER_UNITS: tuple[str, ...] = (
+    "noctalia-shell.service",
+    "wallpaperengine.service",
+    "waybar.service",
+    "hyprpaper.service",
+    "swww.service",
+    "swww-daemon.service",
+    "swaync.service",
+    "mako.service",
+    "dunst.service",
+    "hypridle.service",
+)
 
 REQUIRED_FONTS: list[tuple[str, str, str]] = [
     (
@@ -109,7 +126,23 @@ def fetch_repository(target_dir: Path, dry_run: bool, log: LogCallback) -> None:
                     )
                     log(f"Updated FeatheryOneOS files at {target_dir} to {RELEASE_TAG}")
                 else:
-                    log(f"Tag {RELEASE_TAG} not on remote yet; keeping existing checkout at {target_dir}")
+                    log(f"Tag {RELEASE_TAG} not on remote yet; updating {target_dir} from main branch.")
+                    fetch_main = subprocess.run(
+                        ["git", "-C", str(target_dir), "fetch", "--depth", "1", "origin", "main", "--quiet"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if fetch_main.returncode == 0:
+                        run_cmd(
+                            ["git", "-C", str(target_dir), "checkout", "--quiet", "--force", "FETCH_HEAD"],
+                            needs_root=False,
+                            dry_run=False,
+                            log=log,
+                        )
+                        log(f"Updated FeatheryOneOS files at {target_dir} to latest main")
+                    else:
+                        log(f"Could not fetch origin/main; keeping existing checkout at {target_dir}")
         else:
             log(f"Using existing FeatheryOneOS files at {target_dir}")
         return
@@ -517,6 +550,43 @@ def _install_required_fonts(home_dir: Path, dry_run: bool, log: LogCallback) -> 
         run_cmd(["fc-cache", "-f", str(font_dir)], needs_root=False, dry_run=False, log=log)
 
 
+def _waywallen_has_wallpaper(home_dir: Path) -> bool:
+    db = home_dir / ".local/share/waywallen/waywallen-v2.db"
+    cfg_toml = home_dir / ".config/waywallen/config.toml"
+    if not db.is_file() or not cfg_toml.is_file():
+        return False
+    try:
+        text = cfg_toml.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "last_wallpaper" in text
+
+
+def _guard_conflicting_user_units(home_dir: Path, dry_run: bool, log: LogCallback) -> None:
+    """Prevent pre-existing shells/bars/wallpaper units from colliding with FeatheryOne."""
+    systemd_dir = home_dir / ".config/systemd/user"
+    if not systemd_dir.is_dir():
+        return
+    enabled_names: set[str] = set()
+    for wants_dir in systemd_dir.glob("*.wants"):
+        if not wants_dir.is_dir():
+            continue
+        for item in wants_dir.iterdir():
+            enabled_names.add(item.name)
+    for unit in CONFLICTING_USER_UNITS:
+        if not ((systemd_dir / unit).exists() or unit in enabled_names):
+            continue
+        dropin = systemd_dir / f"{unit}.d/featheryone-exclude.conf"
+        content = (
+            "[Unit]\n"
+            "# Avoid colliding with Caelestia/Waywallen when inside FeatheryOne (Hyprland).\n"
+            "ConditionEnvironment=!FEATHERYONE_SESSION=1\n"
+        )
+        _write_profile_file(dropin, content, 0o644, dry_run, log)
+        if not dry_run:
+            log(f"Guarded conflicting unit {unit} against FEATHERYONE_SESSION=1")
+
+
 def _enable_user_units(home_dir: Path, unit_targets: list[tuple[str, str]], dry_run: bool, log: LogCallback) -> None:
     systemd_dir = home_dir / ".config/systemd/user"
     if dry_run:
@@ -610,6 +680,25 @@ def _install_desktop_profile(
     if cfg.install_caelestia_shell:
         _copy_text("caelestia/shell.json", ".config/caelestia/shell.json", expand_home=True)
         _copy_text("caelestia/cli.json", ".config/caelestia/cli.json", expand_home=True)
+        if not dry_run and (not cfg.install_waywallen or not _waywallen_has_wallpaper(home_dir)):
+            shell_path = home_dir / ".config/caelestia/shell.json"
+            try:
+                shell_data = json.loads(shell_path.read_text(encoding="utf-8"))
+                if isinstance(shell_data, dict):
+                    bg = shell_data.setdefault("background", {})
+                    if isinstance(bg, dict):
+                        bg["enabled"] = True
+                        bg["wallpaperEnabled"] = True
+                    _write_profile_file(
+                        shell_path,
+                        json.dumps(shell_data, indent=4, ensure_ascii=False) + "\n",
+                        0o644,
+                        False,
+                        log,
+                    )
+                    log("Enabled Caelestia wallpaper fallback until a Waywallen wallpaper is chosen.")
+            except (OSError, json.JSONDecodeError):
+                pass
 
     if cfg.install_waywallen:
         _copy_text("waywallen/config.toml", ".config/waywallen/config.toml")
@@ -679,6 +768,13 @@ def _install_desktop_profile(
             log,
         )
 
+    if cfg.install_hyprland_stack or cfg.install_caelestia_shell or cfg.install_waywallen:
+        _guard_conflicting_user_units(home_dir, dry_run, log)
+        if not dry_run and shutil.which("systemctl"):
+            bus = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, check=False)
+            if bus.returncode == 0:
+                subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
+
     if cfg.install_desktop_scripts:
         bin_src = profile_dir / "bin"
         bin_dst = home_dir / ".local/bin"
@@ -723,6 +819,9 @@ def _install_desktop_profile(
                             subprocess.run([str(hp)], env=tool_env, capture_output=True, check=False)
                 else:
                     log(f"Initial palette derivation skipped ({res.stderr.strip() or 'caelestia not ready yet'}).")
+            wp_state_file = home_dir / ".local/state/caelestia/wallpaper/path.txt"
+            if default_wp.is_file() and not wp_state_file.is_file():
+                _write_profile_file(wp_state_file, str(default_wp) + "\n", 0o644, False, log)
 
 
 def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | None = None) -> list[StepAction]:
@@ -799,9 +898,19 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
                 # Run dpkg --add-architecture and apt-get update first, then filter optional packages with no candidate
                 for pre_cmd in cmds_all[:-1]:
                     run_cmd(pre_cmd, needs_root=True, dry_run=False, log=log)
-                optional_apt = {"gamescope", "gamemode", "mangohud", "lutris", "wine", "winetricks", "timeshift", "fastfetch", "btop", "restic", "flatpak", "swappy"}
+                optional_apt = {"gamescope", "gamemode", "mangohud", "lutris", "wine", "winetricks", "timeshift", "fastfetch", "btop", "restic", "flatpak", "swappy", "python3-gi"}
                 filtered: list[str] = []
                 for p in install_pkgs:
+                    if p == "libfuse2t64":
+                        chk = subprocess.run(["apt-cache", "policy", p], capture_output=True, text=True, check=False)
+                        if "Candidate: (none)" in chk.stdout or "Candidate:" not in chk.stdout:
+                            chk2 = subprocess.run(["apt-cache", "policy", "libfuse2"], capture_output=True, text=True, check=False)
+                            if "Candidate:" in chk2.stdout and "Candidate: (none)" not in chk2.stdout:
+                                log("Using 'libfuse2' instead of 'libfuse2t64' on this APT release.")
+                                filtered.append("libfuse2")
+                            else:
+                                log("Warning: neither libfuse2t64 nor libfuse2 has a candidate; skipping.")
+                            continue
                     if p in optional_apt:
                         chk = subprocess.run(["apt-cache", "policy", p], capture_output=True, text=True, check=False)
                         if "Candidate: (none)" in chk.stdout or "Candidate:" not in chk.stdout:
@@ -1093,7 +1202,169 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("core_install", core_title, "core/install.sh", True, _do_core))
 
+    # 19. Display manager default session / optional autologin
+    session_available = (
+        cfg.install_hyprland_stack
+        or cfg.build_hyprland_source
+        or Path("/usr/share/wayland-sessions/featheryone.desktop").is_file()
+    )
+    if (cfg.set_default_session or cfg.enable_autologin) and session_available:
+        login_title = tr.t("sum_plan_login_session")
+        dm_name = detect_display_manager()
+        login_preview = f"{dm_name}: session=featheryone" + (", autologin=on" if cfg.enable_autologin else "")
+
+        def _do_login_session(dry: bool, log: LogCallback) -> None:
+            configure_login_session(
+                set_default=cfg.set_default_session,
+                autologin=cfg.enable_autologin,
+                dry_run=dry,
+                log=log,
+                home_dir=home_dir,
+            )
+
+        actions.append(StepAction("login_session", login_title, login_preview, True, _do_login_session))
+
     return actions
+
+
+def _current_username_and_uid() -> tuple[str, int]:
+    for env_key in ("SUDO_USER", "USER", "LOGNAME"):
+        val = os.environ.get(env_key, "").strip()
+        if val and val != "root":
+            try:
+                pw = pwd.getpwnam(val)
+                return pw.pw_name, pw.pw_uid
+            except KeyError:
+                pass
+    uid = os.getuid()
+    try:
+        pw = pwd.getpwuid(uid)
+        return pw.pw_name, pw.pw_uid
+    except KeyError:
+        return getpass.getuser(), uid
+
+
+def _dm_module_source() -> str:
+    local_dm = Path(__file__).resolve().with_name("dm.py")
+    if local_dm.is_file():
+        return local_dm.read_text(encoding="utf-8")
+    raw = pkgutil.get_data("installer", "dm.py")
+    if raw is None:
+        raise RuntimeError("installer/dm.py not found")
+    return raw.decode("utf-8")
+
+
+def configure_login_session(
+    *,
+    set_default: bool,
+    autologin: bool,
+    dry_run: bool,
+    log: LogCallback,
+    home_dir: Path | None = None,
+    root_prefix: Path = Path("/"),
+    username: str | None = None,
+    uid: int | None = None,
+) -> None:
+    if not (set_default or autologin):
+        return
+    resolved_user, resolved_uid = _current_username_and_uid()
+    target_user = username or resolved_user
+    target_uid = resolved_uid if uid is None else uid
+    target_home = home_dir or Path.home()
+    dm_name = detect_display_manager(root_prefix)
+
+    if dry_run:
+        log(
+            f"[DRY-RUN] configure {dm_name} login session for {target_user}: "
+            f"default={'featheryone' if set_default else 'unchanged'}, autologin={autologin}"
+        )
+        return
+
+    if set_default or autologin:
+        dmrc_path = target_home / ".dmrc"
+        write_file_safely(dmrc_path, "[Desktop]\nSession=featheryone\n", 0o644, False, log)
+
+    if root_prefix != Path("/"):
+        for line in apply_login_session_root(
+            root_prefix,
+            target_user,
+            target_uid,
+            set_default=set_default,
+            autologin=autologin,
+        ):
+            log(line)
+        return
+
+    payload = json.dumps(
+        {
+            "root_prefix": "/",
+            "username": target_user,
+            "uid": target_uid,
+            "set_default": set_default,
+            "autologin": autologin,
+        }
+    )
+    cmd = [sys.executable, "-c", _dm_module_source(), "--apply", payload]
+    if _ACTIVE_ROOT_SESSION is not None and os.geteuid() != 0:
+        log(f"$ [root] configure display manager ({dm_name}) -> featheryone")
+        _ACTIVE_ROOT_SESSION.run(cmd, None, log)
+        return
+
+    full_cmd = _privilege_prefix() + cmd
+    log(f"$ configure display manager ({dm_name}) -> featheryone")
+    proc = subprocess.run(full_cmd, capture_output=True, text=True, check=False)
+    for out_line in (proc.stdout + proc.stderr).splitlines():
+        if out_line.strip():
+            log(out_line.rstrip())
+    if proc.returncode != 0:
+        raise RuntimeError(f"Display manager configuration exited with status {proc.returncode}")
+
+
+def trigger_reboot() -> tuple[bool, str]:
+    candidates: list[list[str]] = []
+    if shutil.which("systemctl"):
+        candidates.append(["systemctl", "reboot"])
+    if shutil.which("loginctl"):
+        candidates.append(["loginctl", "reboot"])
+    if shutil.which("pkexec") and shutil.which("systemctl"):
+        candidates.append(["pkexec", "systemctl", "reboot"])
+
+    last_err = "no reboot command found"
+    for cmd in candidates:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+            return True, ""
+        last_err = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
+    return False, last_err
+
+
+def trigger_logout() -> tuple[bool, str]:
+    candidates: list[list[str]] = []
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
+        candidates.append(["hyprctl", "dispatch", "exit"])
+    cur_desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
+    if "KDE" in cur_desktop or os.environ.get("KDE_FULL_SESSION"):
+        for qdbus_bin in ("qdbus6", "qdbus", "qdbus-qt6"):
+            if shutil.which(qdbus_bin):
+                candidates.append([qdbus_bin, "org.kde.Shutdown", "/Shutdown", "logout"])
+                break
+    if "GNOME" in cur_desktop and shutil.which("gnome-session-quit"):
+        candidates.append(["gnome-session-quit", "--logout", "--no-prompt"])
+    if "XFCE" in cur_desktop and shutil.which("xfce4-session-logout"):
+        candidates.append(["xfce4-session-logout", "--logout"])
+    session_id = os.environ.get("XDG_SESSION_ID", "").strip()
+    if session_id and shutil.which("loginctl"):
+        candidates.append(["loginctl", "terminate-session", session_id])
+    elif shutil.which("loginctl"):
+        candidates.append(["loginctl", "terminate-user", os.environ.get("USER") or getpass.getuser()])
+
+    last_err = "no logout command found"
+    for cmd in candidates:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+            return True, ""
+        last_err = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
+    return False, last_err
 
 
 def execute_plan(

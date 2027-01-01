@@ -104,6 +104,7 @@ def build_zip_bytes() -> bytes:
         "cli.py",
         "detect.py",
         "distro.py",
+        "dm.py",
         "entry.py",
         "executor.py",
         "i18n.py",
