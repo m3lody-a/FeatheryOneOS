@@ -41,6 +41,24 @@ def resolve_role(role: str) -> str:
     return ""
 
 
+def run_lua_or_batch(lua_stmts: list[str], legacy_cmds: list[str]) -> None:
+    if not lua_stmts:
+        return
+    res = subprocess.run(
+        ["hyprctl", "eval", "; ".join(lua_stmts)],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if res.returncode != 0 or "error" in res.stdout.lower():
+        hyprctl("--batch", "; ".join(legacy_cmds))
+
+
+def _esc(val: str) -> str:
+    return str(val).replace("\\", "\\\\").replace('"', '\\"')
+
+
 def peek_on() -> int:
     monitors = get_monitors()
     if not monitors:
@@ -63,17 +81,22 @@ def peek_on() -> int:
     }
     STATE_FILE.write_text(json.dumps(saved), encoding="utf-8")
 
-    cmds = []
+    lua_stmts: list[str] = []
+    cmds: list[str] = []
     if main_mon:
+        lua_stmts.append(f'hl.dispatch(hl.dsp.focus({{ monitor = "{_esc(main_mon)}" }}))')
+        lua_stmts.append('hl.dispatch(hl.dsp.focus({ workspace = "91" }))')
         cmds.append(f"dispatch focusmonitor {main_mon}")
         cmds.append("dispatch workspace 91")
     if top_mon:
+        lua_stmts.append(f'hl.dispatch(hl.dsp.focus({{ monitor = "{_esc(top_mon)}" }}))')
+        lua_stmts.append('hl.dispatch(hl.dsp.focus({ workspace = "92" }))')
         cmds.append(f"dispatch focusmonitor {top_mon}")
         cmds.append("dispatch workspace 92")
     if focused:
+        lua_stmts.append(f'hl.dispatch(hl.dsp.focus({{ monitor = "{_esc(focused)}" }}))')
         cmds.append(f"dispatch focusmonitor {focused}")
-    if cmds:
-        hyprctl("--batch", "; ".join(cmds))
+    run_lua_or_batch(lua_stmts, cmds)
     return 0
 
 
@@ -87,17 +110,20 @@ def peek_off() -> int:
     finally:
         STATE_FILE.unlink(missing_ok=True)
 
-    cmds = []
+    lua_stmts: list[str] = []
+    cmds: list[str] = []
     for mon, ws in (saved.get("workspaces") or {}).items():
         if ws in (91, 92):
             continue
+        lua_stmts.append(f'hl.dispatch(hl.dsp.focus({{ monitor = "{_esc(mon)}" }}))')
+        lua_stmts.append(f'hl.dispatch(hl.dsp.focus({{ workspace = "{int(ws)}" }}))')
         cmds.append(f"dispatch focusmonitor {mon}")
         cmds.append(f"dispatch workspace {ws}")
     focused = saved.get("focused")
     if focused:
+        lua_stmts.append(f'hl.dispatch(hl.dsp.focus({{ monitor = "{_esc(focused)}" }}))')
         cmds.append(f"dispatch focusmonitor {focused}")
-    if cmds:
-        hyprctl("--batch", "; ".join(cmds))
+    run_lua_or_batch(lua_stmts, cmds)
     return 0
 
 

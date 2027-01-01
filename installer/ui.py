@@ -12,6 +12,7 @@ from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 from installer.catalog import SetupConfig  # noqa: E402
 from installer.cli import format_distro_summary  # noqa: E402
+from installer.debloat import collect_preflight_report, detect_removable_old_packages  # noqa: E402
 from installer.detect import SystemProfile, detect_system  # noqa: E402
 from installer.distro import SUPPORTED_FAMILIES  # noqa: E402
 from installer.executor import (  # noqa: E402
@@ -78,6 +79,8 @@ class WizardWindow(Gtk.ApplicationWindow):
         self._step_index = 0
         self._running = False
         self._current_plan: list[StepAction] = []
+        self._has_blocking_errors = False
+        self._log_end_mark: Gtk.TextMark | None = None
         self._status_key = "sum_status_ready"
         self._status_kwargs: dict[str, object] = {}
 
@@ -317,13 +320,29 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.mon_res_entry = Gtk.Entry()
         box.append(self._labeled_row("hw_mon_res", self.mon_res_entry))
 
-        self.mon_hz_spin = Gtk.SpinButton.new_with_range(30, 540, 1)
+        self.mon_hz_spin = Gtk.SpinButton.new_with_range(24, 540, 1)
         box.append(self._labeled_row("hw_mon_hz", self.mon_hz_spin))
+
+        self.mon_scale_spin = Gtk.SpinButton.new_with_range(0.5, 3.0, 0.25)
+        self.mon_scale_spin.set_digits(2)
+        box.append(self._labeled_row("hw_mon_scale", self.mon_scale_spin))
 
         w_vrr, self.vrr_chk = self._make_check("hw_mon_vrr")
         box.append(w_vrr)
         w_hdr, self.hdr_chk = self._make_check("hw_mon_hdr")
         box.append(w_hdr)
+
+        box.append(self._make_section_label("hw_input_section"))
+        self.kb_layout_entry = Gtk.Entry()
+        box.append(self._labeled_row("hw_kb_layout", self.kb_layout_entry))
+
+        self.kb_variant_entry = Gtk.Entry()
+        box.append(self._labeled_row("hw_kb_variant", self.kb_variant_entry))
+
+        w_nat, self.tp_natural_chk = self._make_check("hw_tp_natural")
+        box.append(w_nat)
+        w_tap, self.tp_tap_chk = self._make_check("hw_tp_tap")
+        box.append(w_tap)
         return sw
 
     def _build_step2(self) -> Gtk.Widget:
@@ -453,6 +472,22 @@ class WizardWindow(Gtk.ApplicationWindow):
         w_init, self.init_cfg_chk = self._make_check("pref_init_configs")
         box.append(w_init)
 
+        box.append(self._make_section_label("pref_perf_section"))
+        w_iso, self.isolate_old_chk = self._make_check("pref_isolate_old", "pref_isolate_old_desc")
+        box.append(w_iso)
+        w_auto_apps, self.preserve_autostart_chk = self._make_check("pref_preserve_autostart")
+        box.append(w_auto_apps)
+        w_opt_pwr, self.optimize_power_chk = self._make_check("pref_optimize_power")
+        box.append(w_opt_pwr)
+        w_rem_old, self.remove_old_pkgs_chk = self._make_check("pref_remove_old_pkgs", "pref_remove_old_pkgs_desc")
+        box.append(w_rem_old)
+        self.remove_old_warn_lbl = Gtk.Label(xalign=0.0, wrap=True)
+        self.remove_old_warn_lbl.add_css_class("error-banner")
+        self.remove_old_warn_lbl.set_margin_start(26)
+        self.remove_old_warn_lbl.set_visible(False)
+        box.append(self.remove_old_warn_lbl)
+        self.remove_old_pkgs_chk.connect("toggled", self._on_remove_old_toggled)
+
         box.append(self._make_section_label("pref_dualboot_section"))
         w_db, self.dualboot_chk = self._make_check("pref_dualboot_enable")
         box.append(w_db)
@@ -481,6 +516,14 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.dry_run_chk.connect("toggled", self._on_dry_run_toggled)
         box.append(w_dry)
 
+        box.append(self._make_section_label("sum_preflight_header"))
+        pre_sw = Gtk.ScrolledWindow()
+        pre_sw.set_min_content_height(95)
+        self.preflight_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.preflight_view.add_css_class("mono-box")
+        pre_sw.set_child(self.preflight_view)
+        box.append(pre_sw)
+
         box.append(self._make_section_label("sum_plan_header"))
         plan_sw = Gtk.ScrolledWindow()
         plan_sw.set_min_content_height(170)
@@ -507,6 +550,8 @@ class WizardWindow(Gtk.ApplicationWindow):
         log_sw.set_vexpand(True)
         self.log_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
         self.log_view.add_css_class("mono-box")
+        log_buf = self.log_view.get_buffer()
+        self._log_end_mark = log_buf.create_mark("log_end", log_buf.get_end_iter(), False)
         log_sw.set_child(self.log_view)
         box.append(log_sw)
         return sw
@@ -521,8 +566,13 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.mon_model_entry.set_text(self.cfg.monitor_model)
         self.mon_res_entry.set_text(self.cfg.monitor_res)
         self.mon_hz_spin.set_value(float(self.cfg.monitor_hz))
+        self.mon_scale_spin.set_value(float(self.cfg.monitor_scale))
         self.vrr_chk.set_active(self.cfg.enable_vrr)
         self.hdr_chk.set_active(self.cfg.enable_hdr)
+        self.kb_layout_entry.set_text(self.cfg.kb_layout)
+        self.kb_variant_entry.set_text(self.cfg.kb_variant)
+        self.tp_natural_chk.set_active(self.cfg.touchpad_natural_scroll)
+        self.tp_tap_chk.set_active(self.cfg.touchpad_tap_to_click)
 
         self.drv_gpu_chk.set_active(self.cfg.install_gpu_drivers)
         self.drv_v32_chk.set_active(self.cfg.install_vulkan32)
@@ -556,6 +606,11 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.theme_dd.set_selected(self.theme_codes.index(self.cfg.theme_preset))
         self.glass_chk.set_active(self.cfg.enable_liquid_glass)
         self.init_cfg_chk.set_active(self.cfg.create_starter_configs)
+        self.isolate_old_chk.set_active(self.cfg.isolate_old_desktop)
+        self.preserve_autostart_chk.set_active(self.cfg.preserve_user_autostart)
+        self.optimize_power_chk.set_active(self.cfg.optimize_power_daemon)
+        self.remove_old_pkgs_chk.set_active(self.cfg.remove_old_desktop_pkgs)
+        self._update_remove_old_warning()
 
         self.dualboot_chk.set_active(self.cfg.enable_dualboot)
         self.db_win_mount_entry.set_text(self.cfg.dualboot_win_mount)
@@ -581,8 +636,13 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.cfg.gpu_profile = self.gpu_codes[self.gpu_dd.get_selected()]
         self.cfg.monitor_model = self.mon_model_entry.get_text().strip()
         self.cfg.monitor_hz = int(self.mon_hz_spin.get_value_as_int())
+        self.cfg.monitor_scale = round(float(self.mon_scale_spin.get_value()), 2)
         self.cfg.enable_vrr = self.vrr_chk.get_active()
         self.cfg.enable_hdr = self.hdr_chk.get_active()
+        self.cfg.kb_layout = self.kb_layout_entry.get_text().strip() or "us"
+        self.cfg.kb_variant = self.kb_variant_entry.get_text().strip()
+        self.cfg.touchpad_natural_scroll = self.tp_natural_chk.get_active()
+        self.cfg.touchpad_tap_to_click = self.tp_tap_chk.get_active()
 
         self.cfg.install_gpu_drivers = self.drv_gpu_chk.get_active()
         self.cfg.install_vulkan32 = self.drv_v32_chk.get_active()
@@ -614,12 +674,22 @@ class WizardWindow(Gtk.ApplicationWindow):
         self.cfg.theme_preset = self.theme_codes[self.theme_dd.get_selected()]
         self.cfg.enable_liquid_glass = self.glass_chk.get_active()
         self.cfg.create_starter_configs = self.init_cfg_chk.get_active()
+        self.cfg.isolate_old_desktop = self.isolate_old_chk.get_active()
+        self.cfg.preserve_user_autostart = self.preserve_autostart_chk.get_active()
+        self.cfg.optimize_power_daemon = self.optimize_power_chk.get_active()
+        self.cfg.remove_old_desktop_pkgs = self.remove_old_pkgs_chk.get_active()
 
         self.cfg.enable_dualboot = self.dualboot_chk.get_active()
         self.cfg.dualboot_win_mount = self.db_win_mount_entry.get_text().strip()
         self.cfg.dualboot_win_user = self.db_win_user_entry.get_text().strip()
         self.cfg.dualboot_hdd = self.db_hdd_entry.get_text().strip()
         self.cfg.dry_run = self.dry_run_chk.get_active()
+
+        errs, _ = collect_preflight_report(self.cfg, self.profile, self.tr, check_live_resources=False)
+        if errs:
+            self.error_label.set_text(errs[0])
+            self.error_label.set_visible(True)
+            return False
         return True
 
     def _refresh_translations(self) -> None:
@@ -639,6 +709,7 @@ class WizardWindow(Gtk.ApplicationWindow):
             self.mon_detected_lbl.set_text("\n".join(m.summary() for m in self.profile.monitors))
         else:
             self.mon_detected_lbl.set_text(self.tr.t("hw_mon_none"))
+        self._update_remove_old_warning()
         self._update_apply_button_label()
         self.status_lbl.set_text(self.tr.t(self._status_key, **self._status_kwargs))
         if self._step_index == LAST_STEP:
@@ -655,6 +726,25 @@ class WizardWindow(Gtk.ApplicationWindow):
     def _on_dry_run_toggled(self, *_args: object) -> None:
         self.cfg.dry_run = self.dry_run_chk.get_active()
         self._update_apply_button_label()
+        if self._step_index == LAST_STEP:
+            self._rebuild_summary_preview()
+
+    def _on_remove_old_toggled(self, *_args: object) -> None:
+        self._update_remove_old_warning()
+
+    def _update_remove_old_warning(self) -> None:
+        if not self.remove_old_pkgs_chk.get_active():
+            self.remove_old_warn_lbl.set_visible(False)
+            return
+        _, pkgs = detect_removable_old_packages(self.cfg.effective_family())
+        if not pkgs:
+            self.remove_old_warn_lbl.set_visible(False)
+            return
+        preview = ", ".join(pkgs[:10]) + (f" (+{len(pkgs) - 10})" if len(pkgs) > 10 else "")
+        self.remove_old_warn_lbl.set_text(
+            self.tr.t("pref_remove_old_pkgs_warn", count=len(pkgs), pkgs=preview)
+        )
+        self.remove_old_warn_lbl.set_visible(True)
 
     def _on_redetect(self, *_args: object) -> None:
         if self._running:
@@ -699,13 +789,31 @@ class WizardWindow(Gtk.ApplicationWindow):
 
     def _rebuild_summary_preview(self) -> None:
         if not self._collect_into_config():
+            self.apply_btn.set_sensitive(False)
             return
         if not self._is_supported_distro():
             self._current_plan = []
+            self._has_blocking_errors = True
+            self.preflight_view.get_buffer().set_text(
+                self.tr.t("hw_distro_unsupported_banner", name=self.profile.distro_name)
+            )
             self.plan_view.get_buffer().set_text(
                 self.tr.t("hw_distro_unsupported_banner", name=self.profile.distro_name)
             )
+            self.apply_btn.set_sensitive(False)
             return
+
+        errs, warns = collect_preflight_report(self.cfg, self.profile, self.tr)
+        self._has_blocking_errors = len(errs) > 0
+        pre_lines: list[str] = []
+        for e in errs:
+            pre_lines.append(f"[ERROR] {e}")
+        for w in warns:
+            pre_lines.append(f"- {w}")
+        if not pre_lines:
+            pre_lines.append(self.tr.t("sum_preflight_ok"))
+        self.preflight_view.get_buffer().set_text("\n".join(pre_lines))
+
         self._current_plan = build_plan(self.cfg, self.tr, self.repo_dir)
         lines: list[str] = []
         if not self._current_plan:
@@ -715,13 +823,21 @@ class WizardWindow(Gtk.ApplicationWindow):
                 lines.append(f"{idx}. {act.title}")
                 lines.append(f"   {act.preview}")
         self.plan_view.get_buffer().set_text("\n".join(lines))
+        self.apply_btn.set_sensitive((not self._running) and self._is_supported_distro() and (not self._has_blocking_errors))
 
     def _append_log(self, line: str) -> bool:
         buf = self.log_view.get_buffer()
+        if buf.get_line_count() > 4000:
+            start_iter = buf.get_start_iter()
+            trim_iter = buf.get_iter_at_line(500)[1]
+            buf.delete(start_iter, trim_iter)
         end_iter = buf.get_end_iter()
         buf.insert(end_iter, line + "\n")
-        mark = buf.create_mark(None, buf.get_end_iter(), False)
-        self.log_view.scroll_to_mark(mark, 0.0, False, 0.0, 1.0)
+        if self._log_end_mark is None:
+            self._log_end_mark = buf.create_mark("log_end", buf.get_end_iter(), False)
+        else:
+            buf.move_mark(self._log_end_mark, buf.get_end_iter())
+        self.log_view.scroll_to_mark(self._log_end_mark, 0.0, False, 0.0, 1.0)
         return False
 
     def _set_progress(self, idx: int, total: int, title: str) -> bool:
@@ -831,6 +947,8 @@ class WizardWindow(Gtk.ApplicationWindow):
         if not self._collect_into_config():
             return
         self._rebuild_summary_preview()
+        if self._has_blocking_errors:
+            return
         plan = list(self._current_plan)
         dry_run = self.cfg.dry_run
 

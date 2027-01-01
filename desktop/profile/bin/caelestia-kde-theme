@@ -151,6 +151,20 @@ def main() -> int:
             stderr=subprocess.DEVNULL,
         )
 
+    gsettings = shutil.which("gsettings")
+    if gsettings:
+        try:
+            mode_val = json.loads(STATE.read_text(encoding="utf-8")).get("mode", "dark")
+        except Exception:
+            mode_val = "dark"
+        color_scheme = "prefer-light" if mode_val == "light" else "prefer-dark"
+        subprocess.run(
+            [gsettings, "set", "org.gnome.desktop.interface", "color-scheme", color_scheme],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
     hypr_theme = Path.home() / ".local/bin/caelestia-hypr-theme"
     if hypr_theme.is_file() and os.access(hypr_theme, os.X_OK):
         subprocess.run([str(hypr_theme)], check=False)

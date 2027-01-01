@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Launch user ~/.config/autostart/*.desktop applications while filtering out old-DE daemons."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+
+BLOCKED_PREFIXES: tuple[str, ...] = (
+    "org.kde.",
+    "org.gnome.",
+    "plasma-",
+    "plasmashell",
+    "krunner",
+    "kaccess",
+    "kalendarac",
+    "korgac",
+    "klipper",
+    "baloo",
+    "akonadi",
+    "discover",
+    "xembedsniproxy",
+    "gmenudbusmenuproxy",
+    "evolution-alarm-notify",
+    "tracker-",
+    "localsearch",
+    "gsd-",
+    "gnome-",
+    "xfce4-",
+    "xfdesktop",
+    "cinnamon-",
+    "mate-",
+    "lxqt-",
+    "noctalia",
+    "waybar",
+    "wallpaperengine",
+)
+
+
+def _parse_desktop(path: Path) -> dict[str, str]:
+    entries: dict[str, str] = {}
+    in_entry = False
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return entries
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_entry = line == "[Desktop Entry]"
+            continue
+        if in_entry and "=" in line:
+            k, v = line.split("=", 1)
+            entries[k.strip()] = v.strip()
+    return entries
+
+
+def _should_skip(path: Path, data: dict[str, str]) -> bool:
+    low_name = path.stem.lower()
+    if any(low_name.startswith(pref) for pref in BLOCKED_PREFIXES):
+        return True
+    if data.get("Hidden", "").lower() == "true":
+        return True
+    if data.get("X-GNOME-Autostart-enabled", "true").lower() == "false":
+        return True
+    only_in = [x.strip().lower() for x in data.get("OnlyShowIn", "").split(";") if x.strip()]
+    if only_in and "hyprland" not in only_in:
+        return True
+    not_in = [x.strip().lower() for x in data.get("NotShowIn", "").split(";") if x.strip()]
+    if "hyprland" in not_in:
+        return True
+    exec_line = data.get("Exec", "").strip().lower()
+    if not exec_line:
+        return True
+    first_tok = exec_line.split()[0].rsplit("/", 1)[-1]
+    if any(first_tok.startswith(pref) for pref in BLOCKED_PREFIXES):
+        return True
+    return False
+
+
+def _clean_exec(raw_exec: str) -> list[str]:
+    cleaned = re.sub(r"%[fFuUdDnNickvm]", "", raw_exec).strip()
+    parts = shlex.split(cleaned)
+    if len(parts) >= 3 and parts[0] == "uwsm" and parts[1] == "app" and parts[2] == "--":
+        if not os.environ.get("UWSM_FINALIZE_VARNAMES"):
+            parts = parts[3:]
+    elif len(parts) >= 2 and parts[0] == "uwsm" and parts[1] == "app":
+        if not os.environ.get("UWSM_FINALIZE_VARNAMES"):
+            parts = parts[2:]
+    return parts
+
+
+def main() -> int:
+    cfg_root = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    settings_path = cfg_root / "featheryone/settings.json"
+    if settings_path.is_file():
+        try:
+            import json
+            if json.loads(settings_path.read_text(encoding="utf-8")).get("session.userAutostart") is False:
+                return 0
+        except Exception:
+            pass
+    autostart_dir = cfg_root / "autostart"
+    if not autostart_dir.is_dir():
+        return 0
+    for desktop_file in sorted(autostart_dir.glob("*.desktop")):
+        data = _parse_desktop(desktop_file)
+        if _should_skip(desktop_file, data):
+            continue
+        try:
+            argv = _clean_exec(data["Exec"])
+        except ValueError:
+            continue
+        if not argv:
+            continue
+        try:
+            subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            continue
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

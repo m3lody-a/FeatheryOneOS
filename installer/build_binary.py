@@ -102,6 +102,7 @@ def build_zip_bytes() -> bytes:
         "__init__.py",
         "catalog.py",
         "cli.py",
+        "debloat.py",
         "detect.py",
         "distro.py",
         "dm.py",

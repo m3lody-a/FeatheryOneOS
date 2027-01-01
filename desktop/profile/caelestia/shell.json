@@ -30,7 +30,8 @@
         }
     },
     "dashboard": {
-        "enabled": false
+        "enabled": true,
+        "showOnHover": true
     },
     "general": {
         "apps": {

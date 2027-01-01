@@ -46,8 +46,21 @@ def main() -> int:
     if target is None:
         return 0
 
-    batch = f"dispatch moveworkspacetomonitor {target} {focused_name}; dispatch workspace {target}"
-    subprocess.run(["hyprctl", "--batch", batch], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    esc_mon = focused_name.replace("\\", "\\\\").replace('"', '\\"')
+    lua_stmt = (
+        f'hl.dispatch(hl.dsp.workspace.move({{ workspace = "{target}", monitor = "{esc_mon}" }})); '
+        f'hl.dispatch(hl.dsp.focus({{ workspace = "{target}" }}))'
+    )
+    res = subprocess.run(
+        ["hyprctl", "eval", lua_stmt],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if res.returncode != 0 or "error" in res.stdout.lower():
+        batch = f"dispatch moveworkspacetomonitor {target} {focused_name}; dispatch workspace {target}"
+        subprocess.run(["hyprctl", "--batch", batch], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
     if shutil.which("notify-send"):
         subprocess.run(
             ["notify-send", "-a", "FeatheryOne", "-t", "1200", f"Workspace {target}"],

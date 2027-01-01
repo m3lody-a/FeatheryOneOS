@@ -5,7 +5,11 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
+
+if hasattr(signal, "SIGPIPE"):
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
 from installer.cli import run_cli_wizard
 from installer.executor import is_valid_repo_dir, restore_backup

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from installer.catalog import SetupConfig
+from installer.debloat import collect_preflight_report, detect_removable_old_packages
 from installer.detect import SystemProfile, detect_system
 from installer.distro import SUPPORTED_FAMILIES
 from installer.executor import build_plan, execute_plan, trigger_logout, trigger_reboot
@@ -141,12 +142,24 @@ def run_cli_wizard(
                 print(tr.t("err_invalid_res", val=cfg.monitor_res))
         while True:
             hz_raw = _ask(tr.t("hw_mon_hz"), str(cfg.monitor_hz), tr)
-            if hz_raw.isdigit() and int(hz_raw) > 0:
+            if hz_raw.isdigit() and 24 <= int(hz_raw) <= 600:
                 cfg.monitor_hz = int(hz_raw)
                 break
             print(tr.t("err_invalid_hz", val=hz_raw))
+        while True:
+            scale_raw = _ask(tr.t("hw_mon_scale"), f"{cfg.monitor_scale:g}", tr)
+            try:
+                cfg.monitor_scale = float(scale_raw)
+                cfg.parse_scale()
+                break
+            except ValueError:
+                print(tr.t("err_invalid_scale", val=scale_raw))
         cfg.enable_vrr = _ask_bool(tr.t("hw_mon_vrr"), cfg.enable_vrr, tr)
         cfg.enable_hdr = _ask_bool(tr.t("hw_mon_hdr"), cfg.enable_hdr, tr)
+        cfg.kb_layout = _ask(tr.t("hw_kb_layout"), cfg.kb_layout, tr)
+        cfg.kb_variant = _ask(tr.t("hw_kb_variant"), cfg.kb_variant, tr)
+        cfg.touchpad_natural_scroll = _ask_bool(tr.t("hw_tp_natural"), cfg.touchpad_natural_scroll, tr)
+        cfg.touchpad_tap_to_click = _ask_bool(tr.t("hw_tp_tap"), cfg.touchpad_tap_to_click, tr)
 
         print(f"\n--- {tr.t('step_2_title')} ---")
         cfg.install_gpu_drivers = _ask_bool(tr.t("drv_install_gpu"), cfg.install_gpu_drivers, tr)
@@ -211,6 +224,18 @@ def run_cli_wizard(
         )
         cfg.enable_liquid_glass = _ask_bool(tr.t("pref_glass"), cfg.enable_liquid_glass, tr)
         cfg.create_starter_configs = _ask_bool(tr.t("pref_init_configs"), cfg.create_starter_configs, tr)
+        cfg.isolate_old_desktop = _ask_bool(tr.t("pref_isolate_old"), cfg.isolate_old_desktop, tr)
+        cfg.preserve_user_autostart = _ask_bool(tr.t("pref_preserve_autostart"), cfg.preserve_user_autostart, tr)
+        cfg.optimize_power_daemon = _ask_bool(tr.t("pref_optimize_power"), cfg.optimize_power_daemon, tr)
+        _, old_pkgs = detect_removable_old_packages(cfg.effective_family())
+        if old_pkgs:
+            preview = ", ".join(old_pkgs[:10]) + (f" (+{len(old_pkgs) - 10})" if len(old_pkgs) > 10 else "")
+            cfg.remove_old_desktop_pkgs = _ask_bool(tr.t("pref_remove_old_pkgs"), cfg.remove_old_desktop_pkgs, tr)
+            if cfg.remove_old_desktop_pkgs:
+                print(f"  (!) {tr.t('pref_remove_old_pkgs_warn', count=len(old_pkgs), pkgs=preview)}")
+                confirm_raw = input(f"  {tr.t('cli_confirm_remove_old', count=len(old_pkgs))}: ").strip().lower()
+                if confirm_raw not in ("yes", "sim"):
+                    cfg.remove_old_desktop_pkgs = False
         cfg.enable_dualboot = _ask_bool(tr.t("pref_dualboot_enable"), cfg.enable_dualboot, tr)
         if cfg.enable_dualboot:
             cfg.dualboot_win_mount = _ask(tr.t("pref_dualboot_win_mount"), cfg.dualboot_win_mount, tr)
@@ -218,9 +243,17 @@ def run_cli_wizard(
             cfg.dualboot_hdd = _ask(tr.t("pref_dualboot_hdd"), cfg.dualboot_hdd, tr)
 
     while True:
+        errs, warns = collect_preflight_report(cfg, profile, tr)
         plan = build_plan(cfg, tr, repo_dir)
         print(f"\n--- {tr.t('step_5_title')} ---")
-        print(f"{tr.t('sum_plan_header')} ({'DRY-RUN' if cfg.dry_run else 'LIVE'}):")
+        print(f"{tr.t('sum_preflight_header')}:")
+        for e in errs:
+            print(f"  [ERROR] {e}")
+        for w in warns:
+            print(f"  - {w}")
+        if errs:
+            return 2
+        print(f"\n{tr.t('sum_plan_header')} ({'DRY-RUN' if cfg.dry_run else 'LIVE'}):")
         if not plan:
             print(f"  - {tr.t('sum_plan_nothing')}")
         for idx, act in enumerate(plan, start=1):

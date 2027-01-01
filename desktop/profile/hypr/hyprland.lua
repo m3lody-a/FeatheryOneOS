@@ -79,6 +79,7 @@ hl.animation({ leaf = "border", enabled = true, speed = 5, bezier = "easeOutQuin
 -- SDR is the default; Numpad 2 (`hdr-toggle`) toggles HDR via featheryone-hdr.lua.
 local MON_TOP_POS = "auto-center-right"
 MON_MAIN, MON_TOP, MON_MAIN_MODE, MON_TOP_MODE = "", "", "", ""
+MON_MAIN_SCALE = 1
 MON_MAIN_BITDEPTH, MON_MAIN_CM = 8, "srgb"
 MON_MAIN_SDR_BRIGHTNESS, MON_MAIN_SDR_SATURATION = 1.0, 1.0
 MON_MAIN_SDR_MAX_LUM, MON_MAIN_MAX_LUM = 80, -1
@@ -90,7 +91,7 @@ if MON_MAIN ~= "" then
         output = MON_MAIN,
         mode = MON_MAIN_MODE ~= "" and MON_MAIN_MODE or "highrr",
         position = "0x0",
-        scale = 1,
+        scale = MON_MAIN_SCALE or 1,
         vrr = 2,
         bitdepth = MON_MAIN_BITDEPTH,
         cm = MON_MAIN_CM,
@@ -187,6 +188,7 @@ hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { ["mouse"] = true })
 hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { ["mouse"] = true })
 
 hl.bind("SUPER + L", hl.dsp.exec_cmd("caelestia shell lock lock"))
+hl.bind("SUPER + D", hl.dsp.exec_cmd("caelestia shell drawers toggle dashboard"))
 hl.bind("SUPER + X", hl.dsp.exec_cmd("caelestia shell drawers toggle session"))
 hl.bind("SUPER + SHIFT + W", hl.dsp.exec_cmd("wallpaper-sync"))
 hl.bind("SUPER + V", hl.dsp.exec_cmd("caelestia clipboard"))
@@ -248,6 +250,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("~/.local/bin/feathery-polkit-agent")
     hl.exec_cmd("sleep 1 && caelestia shell -d")
     hl.exec_cmd("~/.local/bin/waywallen-start")
+    hl.exec_cmd("sh -c '[ -x \"$HOME/.local/bin/feathery-autostart\" ] && \"$HOME/.local/bin/feathery-autostart\"'")
     hl.exec_cmd("sh -c 'command -v wl-paste >/dev/null && command -v cliphist >/dev/null && exec wl-paste --type text --watch cliphist store'")
     hl.exec_cmd("sh -c 'command -v wl-paste >/dev/null && command -v cliphist >/dev/null && exec wl-paste --type image --watch cliphist store'")
     hl.exec_cmd("hypridle")

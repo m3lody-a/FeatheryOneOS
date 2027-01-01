@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 LOCK = SCRIPT_DIR / "versions.lock"
@@ -507,9 +508,18 @@ def steps(c: dict, wt: Path, jobs: int, destdir: str | None, install: bool) -> l
             inst_dir = prefix + c.get("install_dir", "/opt/waywallen")
             target_bin = f"{inst_dir}/waywallen.AppImage"
             link_path = prefix + c.get("symlink", "/usr/local/bin/waywallen")
+            appimage_path = c.get("install_dir", "/opt/waywallen") + "/waywallen.AppImage"
+            wrapper = (
+                "#!/bin/sh\n"
+                "export DISABLE_OBS_VKCAPTURE=1\n"
+                "if [ ! -e /dev/fuse ]; then\n"
+                "    export APPIMAGE_EXTRACT_AND_RUN=1\n"
+                "fi\n"
+                f'exec "{appimage_path}" "$@"\n'
+            )
             out.append((["install", "-D", "-m755", str(wt), target_bin], {"sudo": sudo}))
-            out.append((["install", "-d", str(Path(link_path).parent)], {"sudo": sudo}))
-            out.append((["ln", "-sf", c.get("install_dir", "/opt/waywallen") + "/waywallen.AppImage", link_path], {"sudo": sudo}))
+            out.append((["rm", "-f", link_path], {"sudo": sudo}))
+            out.append((["install", "-D", "-m755", "/dev/stdin", link_path], {"sudo": sudo, "stdin": wrapper}))
     else:
         raise SystemExit(f"unknown build type: {btype}")
     return out
@@ -573,6 +583,96 @@ def ensure_local_system_integration(destdir: str | None = None) -> None:
         {"sudo": sudo, "stdin": session_entry},
         None,
     )
+    _integrate_waywallen_desktop(destdir=destdir)
+
+
+def _integrate_waywallen_desktop(destdir: str | None = None) -> None:
+    """Install Waywallen wrapper, official icon, and .desktop launcher entry from AppImage."""
+    sudo = not destdir
+    prefix = destdir or ""
+    appimage = Path(f"{prefix}/opt/waywallen/waywallen.AppImage")
+    if not appimage.is_file():
+        return
+
+    link_path = f"{prefix}/usr/local/bin/waywallen"
+    wrapper = (
+        "#!/bin/sh\n"
+        "export DISABLE_OBS_VKCAPTURE=1\n"
+        "if [ ! -e /dev/fuse ]; then\n"
+        "    export APPIMAGE_EXTRACT_AND_RUN=1\n"
+        "fi\n"
+        'exec "/opt/waywallen/waywallen.AppImage" "$@"\n'
+    )
+    run_step(["rm", "-f", link_path], {"sudo": sudo}, None)
+    run_step(["install", "-D", "-m755", "/dev/stdin", link_path], {"sudo": sudo, "stdin": wrapper}, None)
+
+    ww_icon_dst = f"{prefix}/usr/share/icons/hicolor/scalable/apps/org.waywallen.waywallen.svg"
+    ww_desk_dst = f"{prefix}/usr/share/applications/org.waywallen.waywallen.desktop"
+
+    extracted_icon: Path | None = None
+    desktop_text = ""
+    with tempfile.TemporaryDirectory(prefix="feathery-waywallen-") as tmpd:
+        ext_env = dict(ENV, APPIMAGE_EXTRACT_AND_RUN="1")
+        subprocess.run(
+            [str(appimage), "--appimage-extract", "usr/share/icons/hicolor/scalable/apps/org.waywallen.waywallen.svg"],
+            cwd=tmpd,
+            env=ext_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        subprocess.run(
+            [str(appimage), "--appimage-extract", "usr/share/applications/org.waywallen.waywallen.desktop"],
+            cwd=tmpd,
+            env=ext_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        cand_icon = Path(tmpd) / "squashfs-root/usr/share/icons/hicolor/scalable/apps/org.waywallen.waywallen.svg"
+        if cand_icon.is_file():
+            extracted_icon = cand_icon
+            run_step(["install", "-D", "-m644", str(extracted_icon), ww_icon_dst], {"sudo": sudo}, None)
+        cand_desk = Path(tmpd) / "squashfs-root/usr/share/applications/org.waywallen.waywallen.desktop"
+        if cand_desk.is_file():
+            desktop_text = cand_desk.read_text(encoding="utf-8", errors="replace")
+
+    if extracted_icon is None and not Path(ww_icon_dst).is_file():
+        logo_svg = SCRIPT_DIR.parent / "desktop/branding/featheryone-logo.svg"
+        if logo_svg.is_file():
+            run_step(["install", "-D", "-m644", str(logo_svg), ww_icon_dst], {"sudo": sudo}, None)
+
+    if not desktop_text:
+        desktop_text = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Waywallen\n"
+            "GenericName=Wallpaper Manager for Linux\n"
+            "GenericName[pt_BR]=Gerenciador de papeis de parede para Linux\n"
+            "Comment=Wallpaper Manager for Linux\n"
+            "Exec=/usr/local/bin/waywallen\n"
+            "Icon=org.waywallen.waywallen\n"
+            "Terminal=false\n"
+            "Categories=Graphics;\n"
+            "Keywords=wallpaper;pipewire;vulkan;\n"
+            "StartupNotify=true\n"
+            "StartupWMClass=org.waywallen.waywallen\n"
+        )
+    else:
+        lines = [
+            "Exec=/usr/local/bin/waywallen" if ln.startswith("Exec=") else ln
+            for ln in desktop_text.splitlines()
+        ]
+        desktop_text = "\n".join(lines) + "\n"
+
+    run_step(["install", "-D", "-m644", "/dev/stdin", ww_desk_dst], {"sudo": sudo, "stdin": desktop_text}, None)
+    if not destdir and shutil.which("gtk-update-icon-cache"):
+        subprocess.run(
+            [*_sudo_prefix(), "gtk-update-icon-cache", "-f", "-t", "/usr/share/icons/hicolor"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
 
 
 def _sync_user_shell_config(c: dict) -> None:

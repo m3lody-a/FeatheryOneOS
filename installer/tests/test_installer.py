@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,15 +11,27 @@ from installer.catalog import (
     SetupConfig,
     build_fsr_env_content,
     build_fsr_wrapper_script,
+    build_input_lua,
     build_monitor_preset_conf,
+    build_monitors_lua,
     needs_rpmfusion,
     resolve_distro_packages,
     resolve_dnf_packages,
 )
+from installer.debloat import (
+    PROTECTED_PACKAGES,
+    build_remove_old_packages_cmd,
+    collect_preflight_report,
+)
 from installer.detect import (
     MonitorInfo,
     SystemProfile,
+    _read_user_display_overrides,
+    detect_default_browser,
+    detect_input_preferences,
+    detect_keyboard_preferences,
     parse_cpuinfo,
+    parse_edid_max_refresh_hz,
     parse_edid_name,
     parse_hyprctl_monitors,
     parse_lspci_gpus,
@@ -422,6 +435,103 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("Session=new", out)
         self.assertIn("Extra=1", out)
         self.assertIn("[Other]\nKey=Val", out)
+
+    def test_preference_migration_and_edid_refresh(self) -> None:
+        # Build a 128-byte EDID with a 2560x1440 @ 165 Hz DTD at offset 54:
+        # h_active=2560 (0xa00), h_blank=160 (0x0a0) -> h_total=2720
+        # v_active=1440 (0x5a0), v_blank=46 (0x02e) -> v_total=1486
+        # pixel_clock = 2720 * 1486 * 165 / 10000 = 66692 (0x10484 -> capped 16-bit: use 1920x1080@144Hz: 2080*1111*144/10000 = 33276)
+        edid = bytearray(128)
+        pclk = 33276
+        edid[54] = pclk & 0xFF
+        edid[55] = (pclk >> 8) & 0xFF
+        edid[56] = 1920 & 0xFF
+        edid[57] = 160 & 0xFF
+        edid[58] = (((1920 >> 8) & 0x0F) << 4) | ((160 >> 8) & 0x0F)
+        edid[59] = 1080 & 0xFF
+        edid[60] = 31 & 0xFF
+        edid[61] = (((1080 >> 8) & 0x0F) << 4) | ((31 >> 8) & 0x0F)
+        self.assertEqual(parse_edid_max_refresh_hz(bytes(edid), 1920, 1080), 144)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            (fake_home / ".config").mkdir()
+            (fake_home / ".config/kxkbrc").write_text("[Layout]\nLayoutList=br,us\nVariantList=,intl\n", encoding="utf-8")
+            (fake_home / ".config/kcminputrc").write_text("NaturalScroll=false\nTapToClick=true\nNumLock=0\n", encoding="utf-8")
+            (fake_home / ".config/mimeapps.list").write_text("[Default Applications]\nx-scheme-handler/https=firefox.desktop\n", encoding="utf-8")
+            (fake_home / ".local/share/kscreen").mkdir(parents=True)
+            (fake_home / ".local/share/kscreen/out1").write_text(
+                '[{"enabled": true, "metadata": {"name": "eDP-1"}, "mode": {"refresh": 165.0}, "scale": 1.25}]',
+                encoding="utf-8",
+            )
+
+            old_env = os.environ.pop("XKB_DEFAULT_LAYOUT", None)
+            try:
+                lay, var = detect_keyboard_preferences(home_dir=fake_home)
+            finally:
+                if old_env is not None:
+                    os.environ["XKB_DEFAULT_LAYOUT"] = old_env
+            self.assertEqual(lay, "br")
+            self.assertEqual(var, "")
+            nat, tap, nl = detect_input_preferences(home_dir=fake_home)
+            self.assertFalse(nat)
+            self.assertTrue(tap)
+            self.assertTrue(nl)
+            self.assertEqual(detect_default_browser(home_dir=fake_home), "firefox")
+            ovrs = _read_user_display_overrides(home_dir=fake_home)
+            self.assertEqual(ovrs["eDP-1"], (165, 1.25))
+
+        lua_in = build_input_lua("br", "abnt2", natural_scroll=False, tap_to_click=True, numlock_by_default=True)
+        self.assertIn('kb_layout = "br"', lua_in)
+        self.assertIn('kb_variant = "abnt2"', lua_in)
+        self.assertIn("natural_scroll = false", lua_in)
+        self.assertIn("tap_to_click = true", lua_in)
+
+        cfg = SetupConfig(monitor_connector="eDP-1", monitor_res="2560x1600", monitor_hz=165, monitor_scale=1.5)
+        self.assertIn("MON_MAIN_SCALE = 1.5", build_monitors_lua(cfg))
+
+    def test_preflight_validations_and_protected_removals(self) -> None:
+        tr = Translator("pt_BR")
+        prof = SystemProfile(distro_family="arch", distro_id="arch", distro_name="Arch Linux")
+
+        bad_cfg = SetupConfig.from_profile(prof)
+        bad_cfg.monitor_scale = 9.0
+        bad_cfg.kb_layout = "123!!"
+        bad_cfg.enable_dualboot = True
+        bad_cfg.dualboot_win_mount = "relative/path"
+        errs, _ = collect_preflight_report(bad_cfg, prof, tr, check_live_resources=False)
+        self.assertGreaterEqual(len(errs), 3)
+
+        good_cfg = SetupConfig.from_profile(prof)
+        errs_ok, _ = collect_preflight_report(good_cfg, prof, tr, check_live_resources=False)
+        self.assertEqual(errs_ok, [])
+
+        # Protected packages must never appear in removal commands
+        mixed = ["plasma-desktop", "sddm", "breeze", "polkit-kde-agent", "networkmanager", "noctalia-shell"]
+        for fam in ("arch", "fedora", "debian"):
+            cmd = build_remove_old_packages_cmd(fam, mixed)
+            for prot in PROTECTED_PACKAGES:
+                self.assertNotIn(prot, cmd)
+            self.assertIn("plasma-desktop", cmd)
+            self.assertIn("noctalia-shell", cmd)
+
+    def test_feathery_autostart_filtering(self) -> None:
+        import importlib.machinery
+        import importlib.util
+
+        repo_root = Path(__file__).resolve().parents[2]
+        script_path = repo_root / "desktop/profile/bin/feathery-autostart"
+        loader = importlib.machinery.SourceFileLoader("feathery_autostart_mod", str(script_path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        assert spec is not None
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        self.assertTrue(mod._should_skip(Path("org.kde.discover.notifier.desktop"), {"Exec": "/usr/lib/discoverNotifier"}))
+        self.assertTrue(mod._should_skip(Path("baloo_file.desktop"), {"Exec": "baloo_file"}))
+        self.assertTrue(mod._should_skip(Path("kde-only.desktop"), {"Exec": "foo", "OnlyShowIn": "KDE;"}))
+        self.assertFalse(mod._should_skip(Path("dev.deedles.Trayscale.desktop"), {"Exec": "/usr/bin/flatpak run dev.deedles.Trayscale"}))
+        self.assertEqual(mod._clean_exec("uwsm app -- com.rtosta.zapzap %U"), ["com.rtosta.zapzap"])
 
     def test_sanitization_and_style_audit(self) -> None:
         import re

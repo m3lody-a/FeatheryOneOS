@@ -32,6 +32,12 @@ from installer.catalog import (
     needs_rpmfusion,
     resolve_distro_packages,
 )
+from installer.debloat import (
+    OLD_DESKTOP_USER_UNITS,
+    build_remove_old_packages_cmd,
+    detect_power_daemon_conflict,
+    detect_removable_old_packages,
+)
 from installer.distro import (
     SUPPORTED_FAMILIES,
     build_install_commands,
@@ -60,22 +66,11 @@ def _timestamp() -> str:
     return dt.datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
-RELEASE_TAG = "v2.1.2"
+RELEASE_TAG = "v2.2.0"
 REPO_URL = "https://github.com/m3lody-a/FeatheryOneOS.git"
 TARBALL_URL = f"https://github.com/m3lody-a/FeatheryOneOS/archive/refs/tags/{RELEASE_TAG}.tar.gz"
 
-CONFLICTING_USER_UNITS: tuple[str, ...] = (
-    "noctalia-shell.service",
-    "wallpaperengine.service",
-    "waybar.service",
-    "hyprpaper.service",
-    "swww.service",
-    "swww-daemon.service",
-    "swaync.service",
-    "mako.service",
-    "dunst.service",
-    "hypridle.service",
-)
+CONFLICTING_USER_UNITS: tuple[str, ...] = OLD_DESKTOP_USER_UNITS
 
 REQUIRED_FONTS: list[tuple[str, str, str]] = [
     (
@@ -401,6 +396,15 @@ class _PkexecRootSession:
             self._proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self._proc.kill()
+            try:
+                self._proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            if self._proc.stdout:
+                self._proc.stdout.close()
+        except OSError:
+            pass
         self._proc = None
 
 
@@ -447,7 +451,7 @@ def run_cmd(cmd: list[str], *, needs_root: bool, dry_run: bool, log: LogCallback
         log(f"[DRY-RUN] $ {shown}{where}")
         return
     log(f"$ {shown}")
-    proc = subprocess.Popen(
+    with subprocess.Popen(
         full_cmd,
         cwd=str(cwd) if cwd else None,
         env=_augmented_env(),
@@ -455,11 +459,11 @@ def run_cmd(cmd: list[str], *, needs_root: bool, dry_run: bool, log: LogCallback
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
-    )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        log(line.rstrip("\n"))
-    rc = proc.wait()
+    ) as proc:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            log(line.rstrip("\n"))
+        rc = proc.wait()
     if rc != 0:
         raise RuntimeError(f"Command exited with status {rc}: {shown}")
 
@@ -565,16 +569,22 @@ def _waywallen_has_wallpaper(home_dir: Path) -> bool:
 def _guard_conflicting_user_units(home_dir: Path, dry_run: bool, log: LogCallback) -> None:
     """Prevent pre-existing shells/bars/wallpaper units from colliding with FeatheryOne."""
     systemd_dir = home_dir / ".config/systemd/user"
-    if not systemd_dir.is_dir():
+    is_real_home = home_dir == Path.home()
+    if not systemd_dir.is_dir() and not is_real_home:
         return
     enabled_names: set[str] = set()
-    for wants_dir in systemd_dir.glob("*.wants"):
-        if not wants_dir.is_dir():
-            continue
-        for item in wants_dir.iterdir():
-            enabled_names.add(item.name)
+    if systemd_dir.is_dir():
+        for wants_dir in systemd_dir.glob("*.wants"):
+            if not wants_dir.is_dir():
+                continue
+            for item in wants_dir.iterdir():
+                enabled_names.add(item.name)
     for unit in CONFLICTING_USER_UNITS:
-        if not ((systemd_dir / unit).exists() or unit in enabled_names):
+        sys_unit = is_real_home and (
+            Path("/usr/lib/systemd/user", unit).is_file()
+            or Path("/usr/local/lib/systemd/user", unit).is_file()
+        )
+        if not ((systemd_dir / unit).exists() or unit in enabled_names or sys_unit):
             continue
         dropin = systemd_dir / f"{unit}.d/featheryone-exclude.conf"
         content = (
@@ -672,10 +682,21 @@ def _install_desktop_profile(
         _copy_text("hypr/gaming.lua", ".config/hypr/gaming.lua")
         _copy_text("hypr/hypridle.conf", ".config/hypr/hypridle.conf")
         _copy_text("hypr/xdph.conf", ".config/hypr/xdph.conf", expand_home=True)
-        _write_profile_file(home_dir / ".config/hypr/input.lua", build_input_lua(cfg.kb_layout), 0o644, dry_run, log)
+        _write_profile_file(
+            home_dir / ".config/hypr/input.lua",
+            build_input_lua(
+                cfg.kb_layout,
+                cfg.kb_variant,
+                natural_scroll=cfg.touchpad_natural_scroll,
+                tap_to_click=cfg.touchpad_tap_to_click,
+                numlock_by_default=cfg.numlock_by_default,
+            ),
+            0o644,
+            dry_run,
+            log,
+        )
         mon_lua = home_dir / ".config/hypr/monitors.lua"
-        if not mon_lua.exists():
-            _write_profile_file(mon_lua, build_monitors_lua(cfg), 0o644, dry_run, log)
+        _write_profile_file(mon_lua, build_monitors_lua(cfg), 0o644, dry_run, log)
 
     if cfg.install_caelestia_shell:
         _copy_text("caelestia/shell.json", ".config/caelestia/shell.json", expand_home=True)
@@ -768,7 +789,7 @@ def _install_desktop_profile(
             log,
         )
 
-    if cfg.install_hyprland_stack or cfg.install_caelestia_shell or cfg.install_waywallen:
+    if cfg.isolate_old_desktop and (cfg.install_hyprland_stack or cfg.install_caelestia_shell or cfg.install_waywallen):
         _guard_conflicting_user_units(home_dir, dry_run, log)
         if not dry_run and shutil.which("systemctl"):
             bus = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, check=False)
@@ -1071,6 +1092,7 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
         current["palette.saturation"] = 1.25 if cfg.theme_preset == "vivid" else 1.0
         current["palette.contrast"] = 1.05 if cfg.theme_preset == "vivid" else 1.0
         current["appearance.glass"] = glass_val
+        current["session.userAutostart"] = bool(cfg.preserve_user_autostart)
         content = json.dumps(current, indent=2, ensure_ascii=False) + "\n"
         write_file_safely(settings_path, content, 0o644, dry, log)
 
@@ -1127,7 +1149,21 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
 
         actions.append(StepAction("dualboot", db_title, str(manifest_dst), False, _do_dualboot))
 
-    # 14. Power profile
+    # 14. Power daemon conflict resolution + Power profile
+    has_pwr_conflict, pwr_svc, ppd_masked = detect_power_daemon_conflict()
+    if cfg.optimize_power_daemon and has_pwr_conflict:
+        pwr_fix_title = tr.t("sum_plan_power_fix", svc=pwr_svc or "masked power-profiles-daemon")
+
+        def _do_power_fix(dry: bool, log: LogCallback) -> None:
+            if pwr_svc:
+                run_cmd(["systemctl", "disable", "--now", pwr_svc], needs_root=True, dry_run=dry, log=log)
+            if ppd_masked:
+                run_cmd(["systemctl", "unmask", "power-profiles-daemon.service"], needs_root=True, dry_run=dry, log=log)
+            if shutil.which("powerprofilesctl") or dry:
+                run_cmd(["systemctl", "enable", "--now", "power-profiles-daemon.service"], needs_root=True, dry_run=dry, log=log)
+
+        actions.append(StepAction("power_daemon_fix", pwr_fix_title, "systemctl unmask/enable power-profiles-daemon.service", True, _do_power_fix))
+
     if cfg.power_profile != "keep":
         pwr_title = tr.t("sum_plan_power", profile=cfg.power_profile)
 
@@ -1223,6 +1259,20 @@ def build_plan(cfg: SetupConfig, tr: Translator, repo_dir: Path, home: Path | No
             )
 
         actions.append(StepAction("login_session", login_title, login_preview, True, _do_login_session))
+
+    # 20. Optional clean-slate removal of old desktop / duplicate compositor packages
+    if cfg.remove_old_desktop_pkgs:
+        _, old_pkgs = detect_removable_old_packages(family)
+        if old_pkgs:
+            rem_preview = ", ".join(old_pkgs[:8]) + (f" (+{len(old_pkgs) - 8})" if len(old_pkgs) > 8 else "")
+            rem_title = tr.t("sum_plan_remove_old", count=len(old_pkgs), pkgs=rem_preview)
+            rem_cmd = build_remove_old_packages_cmd(family, old_pkgs)
+
+            def _do_remove_old(dry: bool, log: LogCallback) -> None:
+                if rem_cmd:
+                    run_cmd(rem_cmd, needs_root=True, dry_run=dry, log=log)
+
+            actions.append(StepAction("remove_old_desktop", rem_title, " ".join(rem_cmd), True, _do_remove_old))
 
     return actions
 
@@ -1341,6 +1391,7 @@ def trigger_reboot() -> tuple[bool, str]:
 def trigger_logout() -> tuple[bool, str]:
     candidates: list[list[str]] = []
     if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and shutil.which("hyprctl"):
+        candidates.append(["hyprctl", "eval", "hl.dispatch(hl.dsp.exit())"])
         candidates.append(["hyprctl", "dispatch", "exit"])
     cur_desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
     if "KDE" in cur_desktop or os.environ.get("KDE_FULL_SESSION"):
@@ -1412,13 +1463,36 @@ def execute_plan(
             root_session.start()
             _ACTIVE_ROOT_SESSION = root_session
 
+    log_fh = None
+    if not dry_run:
+        try:
+            state_dir = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state")) / "featheryone"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            log_fh = (state_dir / "last-setup.log").open("w", encoding="utf-8")
+        except OSError:
+            log_fh = None
+
+    def _tee_log(msg: str) -> None:
+        if log_fh is not None:
+            try:
+                log_fh.write(msg + "\n")
+                log_fh.flush()
+            except OSError:
+                pass
+        on_log(msg)
+
     try:
         for idx, step in enumerate(actions, start=1):
             if on_progress:
                 on_progress(idx, total, step.title)
-            on_log(f"=== [{idx}/{total}] {step.title} ===")
-            step.runner(dry_run, on_log)
+            _tee_log(f"=== [{idx}/{total}] {step.title} ===")
+            step.runner(dry_run, _tee_log)
     finally:
+        if log_fh is not None:
+            try:
+                log_fh.close()
+            except OSError:
+                pass
         stop_keepalive.set()
         if keepalive_thread is not None:
             keepalive_thread.join(timeout=1.0)

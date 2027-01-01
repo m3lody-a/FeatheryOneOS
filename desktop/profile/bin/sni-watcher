@@ -97,7 +97,12 @@ class Watcher:
         elif member == "StatusNotifierItemUnregistered" and params.unpack()[0] in self.items:
             self.items.remove(params.unpack()[0])
 
+    def _prune_dead(self) -> None:
+        self.items = [i for i in self.items if self.has_owner(i.split("/", 1)[0])]
+        self.hosts = [h for h in self.hosts if self.has_owner(h.split("/", 1)[0])]
+
     def add(self, item: str, announce: bool) -> None:
+        self._prune_dead()
         if item in self.items or not self.has_owner(item.split("/", 1)[0]):
             return
         self.items.append(item)
@@ -133,9 +138,11 @@ class Watcher:
                 item += "/StatusNotifierItem"
             self.add(item, announce=True)
         elif method == "RegisterStatusNotifierHost":
-            if value not in self.hosts and self.has_owner(value):
-                self.hosts.append(value)
-                log(f"host registered: {value}")
+            self._prune_dead()
+            host = sender + value if value.startswith("/") else value
+            if host not in self.hosts and self.has_owner(host.split("/", 1)[0]):
+                self.hosts.append(host)
+                log(f"host registered: {host}")
                 self.emit("StatusNotifierHostRegistered")
         invocation.return_value(None)
 
@@ -158,8 +165,10 @@ class Watcher:
             log(f"item removed: {item}")
             if self.active:
                 self.emit("StatusNotifierItemUnregistered", GLib.Variant("(s)", (item,)))
-        if name in self.hosts:
-            self.hosts.remove(name)
+        gone_hosts = [h for h in self.hosts if h == name or h.split("/", 1)[0] == name]
+        for h in gone_hosts:
+            self.hosts.remove(h)
+        if gone_hosts:
             self.emit("StatusNotifierHostUnregistered")
 
 

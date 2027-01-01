@@ -19,4 +19,4 @@ if [[ -z "$waywallen_bin" ]]; then
     exit 0
 fi
 
-exec "$waywallen_bin" --no-ui
+exec "$waywallen_bin" --no-ui "$@"

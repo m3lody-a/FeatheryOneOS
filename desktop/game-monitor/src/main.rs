@@ -14,6 +14,7 @@ const RECHECK: Duration = Duration::from_secs(2);
 
 const SETTLE: Duration = Duration::from_millis(80);
 const RETRY_KEY: &str = "retry";
+const MAX_EVENT_BUF: usize = 256 * 1024;
 
 struct Options {
     main_model: String,
@@ -99,6 +100,50 @@ fn environ(pid: i64) -> Option<Vec<u8>> {
     std::fs::read(format!("/proc/{pid}/environ")).ok()
 }
 
+fn select_target_monitor<'a>(monitors: &'a [Value], main_model: &str) -> Option<&'a Value> {
+    let needle = main_model.trim();
+    let needle_low = needle.to_lowercase();
+    let active: Vec<&Value> = monitors
+        .iter()
+        .filter(|m| {
+            m["disabled"].as_bool() != Some(true)
+                && m["name"]
+                    .as_str()
+                    .is_some_and(|n| !n.is_empty() && !n.starts_with("FALLBACK") && !n.starts_with("HEADLESS"))
+        })
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    if !needle.is_empty() {
+        if let Some(exact) = active.iter().copied().find(|m| {
+            m["model"].as_str() == Some(needle)
+                || m["name"].as_str() == Some(needle)
+                || m["description"].as_str() == Some(needle)
+        }) {
+            return Some(exact);
+        }
+        if let Some(ci) = active.iter().copied().find(|m| {
+            m["model"].as_str().is_some_and(|s| s.to_lowercase() == needle_low)
+                || m["name"].as_str().is_some_and(|s| s.to_lowercase() == needle_low)
+                || m["description"]
+                    .as_str()
+                    .is_some_and(|s| s.to_lowercase().contains(&needle_low))
+        }) {
+            return Some(ci);
+        }
+    }
+    active.into_iter().max_by(|a, b| {
+        let ra = a["refreshRate"].as_f64().unwrap_or(0.0);
+        let rb = b["refreshRate"].as_f64().unwrap_or(0.0);
+        let aa = a["width"].as_i64().unwrap_or(0) * a["height"].as_i64().unwrap_or(0);
+        let ab = b["width"].as_i64().unwrap_or(0) * b["height"].as_i64().unwrap_or(0);
+        ra.partial_cmp(&rb)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| aa.cmp(&ab))
+    })
+}
+
 fn route(hypr: &Hypr, main_model: &str, routed: &mut HashSet<String>) -> Result<(), String> {
     let clients = hypr.json("j/clients")?;
     let clients = clients.as_array().ok_or("j/clients is not a list")?;
@@ -110,7 +155,7 @@ fn route(hypr: &Hypr, main_model: &str, routed: &mut HashSet<String>) -> Result<
     let monitors = hypr.json("j/monitors")?;
     let Some(target) = monitors
         .as_array()
-        .and_then(|ms| ms.iter().find(|m| m["model"].as_str() == Some(main_model)))
+        .and_then(|ms| select_target_monitor(ms, main_model))
     else {
         return Ok(());
     };
@@ -247,6 +292,10 @@ fn run(opts: &Options) -> Result<(), String> {
             Err(e) => return Err(format!("event socket: {e}")),
         };
         buf.extend_from_slice(&chunk[..read]);
+        if buf.len() > MAX_EVENT_BUF && !buf.contains(&b'\n') {
+            buf.clear();
+            continue;
+        }
         while let Some(end) = buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buf.drain(..=end).collect();
             match parse_event(String::from_utf8_lossy(&line[..line.len() - 1]).as_ref()) {
@@ -277,5 +326,23 @@ fn main() {
     if let Err(e) = result {
         eprintln!("hypr-game-monitor: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn matches_by_connector_model_description_or_fallback() {
+        let mons = vec![
+            json!({"name": "eDP-1", "model": "0x1646", "description": "California Institute of Technology 0x1646", "width": 1920, "height": 1200, "refreshRate": 60.0}),
+            json!({"name": "DP-1", "model": "27GP850", "description": "LG Electronics 27GP850", "width": 2560, "height": 1440, "refreshRate": 165.0}),
+        ];
+        assert_eq!(select_target_monitor(&mons, "eDP-1").unwrap()["name"], "eDP-1");
+        assert_eq!(select_target_monitor(&mons, "27GP850").unwrap()["name"], "DP-1");
+        assert_eq!(select_target_monitor(&mons, "california institute").unwrap()["name"], "eDP-1");
+        assert_eq!(select_target_monitor(&mons, "unplugged-display").unwrap()["name"], "DP-1");
     }
 }
